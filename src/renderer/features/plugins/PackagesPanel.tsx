@@ -7,6 +7,7 @@ import type {
   PkgSummary
 } from '../../../shared/contracts/packages'
 import { getApi } from '../../lib/client'
+import { toSessionRef } from '../../lib/session-ref'
 
 /**
  * 插件（pi package）面板（A37）。
@@ -43,12 +44,14 @@ export interface PackagesPanelProps {
   onClose: () => void
 }
 
-/** 只用有值的字段构造入参（exactOptionalPropertyTypes：不显式传 undefined） */
+/**
+ * 会话引用入参：交给 `toSessionRef` 收敛成互斥形态。
+ *
+ * `pkg:list` 的 schema 只允许带一个；活任务在 `session:state` 回填后会同时有
+ * sessionKey 与 filePath，直接摊平就会「通道 pkg:list 入参校验失败」。
+ */
 function sessionRefInput(key: string | undefined, file: string | undefined): SessionRef {
-  return {
-    ...(key === undefined ? {} : { sessionKey: key }),
-    ...(file === undefined ? {} : { sessionFile: file })
-  }
+  return toSessionRef({ sessionKey: key, sessionFile: file })
 }
 
 /** 「名称 · 版本」，缺版本时只显示名称 */

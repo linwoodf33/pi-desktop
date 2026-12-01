@@ -14,6 +14,7 @@ import type {
   McpUpsertInput
 } from '../../../shared/contracts/mcp'
 import { getApi } from '../../lib/client'
+import { toSessionRef, type SessionRef } from '../../lib/session-ref'
 
 /**
  * 连接器（MCP 服务器）面板（A43）。
@@ -92,15 +93,11 @@ function writeScopeOf(scope: McpServerView['scope']): 'global' | 'project' {
  * 会话引用（`{}` 也合法：主进程只读全局）。
  *
  * 收两个原语而不是 `target` 对象：父组件每次渲染都新建对象，effect 依赖对象身份会反复重读。
+ * 收敛成互斥引用交给 `toSessionRef`：`mcp:*` 的 schema 只允许带一个，同时带两个会被判
+ * 「入参校验失败」（活任务在 `session:state` 回填后会同时有 sessionKey 与 filePath）。
  */
-function refOf(
-  sessionKey?: string,
-  sessionFile?: string
-): { sessionKey?: string; sessionFile?: string } {
-  return {
-    ...(sessionKey === undefined ? {} : { sessionKey }),
-    ...(sessionFile === undefined ? {} : { sessionFile })
-  }
+function refOf(sessionKey?: string, sessionFile?: string): SessionRef {
+  return toSessionRef({ sessionKey, sessionFile })
 }
 
 /** 从视图回填表单：既有密钥只给键名 + 掩码提示，值是空串（留空 = 不修改） */

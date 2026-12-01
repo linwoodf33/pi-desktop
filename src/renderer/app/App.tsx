@@ -6,6 +6,7 @@ import { Artifacts } from '../features/artifacts/Artifacts'
 import { ApprovalHost } from '../features/chat/ApprovalHost'
 import { Conversation } from '../features/chat/Conversation'
 import { DiagnosticsPanel } from '../features/diagnostics/DiagnosticsPanel'
+import { toSessionRef } from '../lib/session-ref'
 import { SkillsPanel } from '../features/skills/SkillsPanel'
 import { ConnectorsPanel } from '../features/connectors/ConnectorsPanel'
 import { PackagesPanel } from '../features/plugins/PackagesPanel'
@@ -325,10 +326,10 @@ export function App() {
           {...(task === undefined
             ? {}
             : {
-                referenceTarget: {
-                  ...(task.sessionKey === undefined ? {} : { sessionKey: task.sessionKey }),
-                  ...(task.filePath === undefined ? {} : { sessionFile: task.filePath })
-                }
+                referenceTarget: toSessionRef({
+                  sessionKey: task.sessionKey,
+                  sessionFile: task.filePath
+                })
               })}
           onNewTask={openDialog}
           onLocate={() => {
@@ -375,10 +376,7 @@ export function App() {
           {...(task === undefined
             ? {}
             : {
-                target: {
-                  ...(task.sessionKey === undefined ? {} : { sessionKey: task.sessionKey }),
-                  ...(task.filePath === undefined ? {} : { sessionFile: task.filePath })
-                }
+                target: toSessionRef({ sessionKey: task.sessionKey, sessionFile: task.filePath })
               })}
           onClose={() => {
             setSkillsOpen(false)
@@ -392,10 +390,7 @@ export function App() {
           {...(task === undefined
             ? {}
             : {
-                target: {
-                  ...(task.sessionKey === undefined ? {} : { sessionKey: task.sessionKey }),
-                  ...(task.filePath === undefined ? {} : { sessionFile: task.filePath })
-                }
+                target: toSessionRef({ sessionKey: task.sessionKey, sessionFile: task.filePath })
               })}
           onClose={() => {
             setConnectorsOpen(false)
@@ -408,10 +403,7 @@ export function App() {
           {...(task === undefined
             ? {}
             : {
-                target: {
-                  ...(task.sessionKey === undefined ? {} : { sessionKey: task.sessionKey }),
-                  ...(task.filePath === undefined ? {} : { sessionFile: task.filePath })
-                }
+                target: toSessionRef({ sessionKey: task.sessionKey, sessionFile: task.filePath })
               })}
           onClose={() => {
             setPluginsOpen(false)
