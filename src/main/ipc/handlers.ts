@@ -210,7 +210,8 @@ const DEFAULT_TIMEOUTS: Partial<Record<InvokeChannel, number>> = {
   [IPC_INVOKE_CHANNELS.mcpRemove]: 10_000,
   [IPC_INVOKE_CHANNELS.mcpSetEnabled]: 10_000,
   // A43：探测内层服务已有 20s 硬超时（超时本身是结论），外层必须更宽才不会被 router 先杀
-  [IPC_INVOKE_CHANNELS.mcpProbe]: 25_000,
+  // A43：探测前可能要先「按需定位」pi（最长 30s）再跑 pi mcp list（内层 20s 超时），留余量
+  [IPC_INVOKE_CHANNELS.mcpProbe]: 60_000,
   // 选文件走原生对话框（用户可能停留很久），给足预算；取消不算失败
   [IPC_INVOKE_CHANNELS.fsPickWorkspaceFile]: 300_000,
   // A27：列个工作区目录（只读 readdir）

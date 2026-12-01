@@ -192,7 +192,10 @@ export function createMcpProbe(deps: McpProbeDeps = {}): McpProbe {
     if (explicit !== undefined && explicit.length > 0) return { command: explicit }
     const spec = await deps.launchPi?.()
     if (spec === undefined) {
-      throw new IpcFailure('PI_NOT_FOUND', '找不到 pi 可执行文件，无法探测 MCP 连接')
+      throw new IpcFailure(
+        'PI_NOT_FOUND',
+        '未定位到 pi 可执行文件：请在「设置」里指定 pi 路径（或先用顶栏「诊断」确认 pi 状态），再重试探测'
+      )
     }
     return spec
   }

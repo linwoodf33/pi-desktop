@@ -57,8 +57,13 @@ interface JsonObject {
 export interface McpConfigStoreOptions {
   /** 覆盖 pi 的 agent 目录（默认 PI_CODING_AGENT_DIR 或 ~/.pi/agent） */
   agentDir?: string
-  /** pi 是否已定位；false 时 UI 应禁用「测试连接」 */
-  piAvailable?: boolean
+  /**
+   * pi 是否已定位。
+   *
+   * 允许传函数：定位是异步的、也可能在运行期才成功（用户先去设置里填路径），
+   * 创建 store 时的布尔快照会一直停在 false。
+   */
+  piAvailable?: boolean | (() => boolean)
   env?: NodeJS.ProcessEnv
   homeDir?: string
 }
@@ -412,7 +417,9 @@ export function createMcpConfigStore(options: McpConfigStoreOptions = {}): McpCo
     options.agentDir ?? asString(env['PI_CODING_AGENT_DIR']) ?? join(home, '.pi', 'agent')
   )
   const globalPath = join(agentDir, 'mcp.json')
-  const piAvailable = options.piAvailable ?? true
+  const piAvailableOption = options.piAvailable ?? true
+  const isPiAvailable = (): boolean =>
+    typeof piAvailableOption === 'function' ? piAvailableOption() : piAvailableOption
 
   function normalizeRoot(projectRoot: string | undefined): string | undefined {
     if (projectRoot === undefined) return undefined
@@ -912,7 +919,7 @@ export function createMcpConfigStore(options: McpConfigStoreOptions = {}): McpCo
       agentDir,
       globalPath,
       globalExists: globalState.exists,
-      piAvailable,
+      piAvailable: isPiAvailable(),
       runtime: detectRuntime(root),
       servers,
       warnings

@@ -334,7 +334,7 @@ export function ConnectorsPanel({ cwd, target, onClose }: ConnectorsPanelProps):
               type="button"
               className="btn btn--ghost btn--small"
               data-testid="connector-probe"
-              disabled={busy || view?.piAvailable === false}
+              disabled={busy}
               onClick={() => {
                 void runProbe()
               }}
@@ -344,8 +344,16 @@ export function ConnectorsPanel({ cwd, target, onClose }: ConnectorsPanelProps):
             <span className="connectors__hint">会启动并连接所有已启用的服务器（约 20 秒上限）</span>
           </div>
 
+          {/*
+            不断言「不能用」：`piAvailable` 是「已经定位到 pi」的快照，进程刚起来或上次定位
+            失败时它是 false，但点一下探测会先自动定位（主进程按需 locate）。禁用按钮反而
+            把唯一的自愈路径堵死。
+          */}
           {view !== undefined && view.piAvailable === false ? (
-            <p className="settings__note">未找到 pi 可执行文件，无法测试连接。</p>
+            <p className="settings__note" data-testid="connectors-pi-missing">
+              还没定位到 pi：点「测试连接」会先自动定位一次；若仍失败，请在底部「设置」里指定 pi
+              可执行文件路径。
+            </p>
           ) : null}
 
           {(view?.warnings ?? []).length === 0 &&

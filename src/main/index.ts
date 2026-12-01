@@ -172,7 +172,10 @@ function bootstrappedWindow(): void {
   const modelConfigStore = createModelConfigStore()
 
   // A43：连接器（MCP）配置：`<agent-dir>/mcp.json` + 项目 `.pi/mcp.json`（路径全由 scope 决定）
-  const mcpConfigStore = createMcpConfigStore()
+  // A43：「pi 是否可用」必须实时问 locator：store 创建时的快照会在定位完成后仍然显示 false
+  const mcpConfigStore = createMcpConfigStore({
+    piAvailable: () => piLocator.launch() !== undefined
+  })
 
   // A18：agent 目录。`--agent` 是否可用由 `pi --help` 探测（60s 缓存），
   // 未定位到 pi 时退回「不支持」，UI 就不显示 agent 选择器。
@@ -252,7 +255,17 @@ function bootstrappedWindow(): void {
       pkgInstaller,
       // A43：连接器（MCP）配置读写 + 探测（探测复用 piLocator 已解析的启动命令）
       mcpConfigStore,
-      mcpProbeDeps: { launchPi: () => Promise.resolve(piLocator.launch()) },
+      // A43：探测复用会话那条「按需定位」路径。
+      // 只读 `piLocator.launch()` 是不够的：进程刚起来、用户还没建会话、或上次定位失败时
+      // 它是 undefined，于是点「测试连接」直接报 PI_NOT_FOUND —— 可 pi 明明装着。
+      mcpProbeDeps: {
+        launchPi: async () => {
+          const existing = piLocator.launch()
+          if (existing !== undefined) return existing
+          await piLocator.locate(config().piCommand)
+          return piLocator.launch()
+        }
+      },
       fsBridge,
       sessionHistory,
       // A39：删除本地会话（仅历史任务；活跃会话由服务层 SESSION_BUSY 兜底）

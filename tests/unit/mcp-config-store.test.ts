@@ -576,6 +576,18 @@ describe('A43 运行时可用性：会话内 MCP 由谁提供', () => {
     expect(view.runtime).toEqual({ builtin: 'on', owners: [] })
   })
 
+  it('S21b piAvailable 可以是函数：每次 read 都重新问（定位是异步的）', () => {
+    let available = false
+    const live = createMcpConfigStore({
+      agentDir,
+      piAvailable: () => available
+    })
+    expect(live.read().piAvailable).toBe(false)
+    // 定位成功后（用户的 pi 只是启动时还没解析出来）下一次读就该变成 true
+    available = true
+    expect(live.read().piAvailable).toBe(true)
+  })
+
   it('S22 settings.json 里没有相关键：仍是 on', () => {
     writeSettings({ defaultModel: 'x', packages: ['npm:pi-web-access'] })
     expect(store().read().runtime).toEqual({ builtin: 'on', owners: [] })
