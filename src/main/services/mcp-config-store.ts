@@ -107,6 +107,13 @@ type Exposure = NonNullable<McpServerView['exposure']>
 type TransportKind = 'stdio' | 'http'
 type Warn = (message: string) => void
 
+/** 一份 settings.json 的读取结果（不存在不是错误，坏 JSON 才记 error） */
+interface SettingsState {
+  path: string
+  config: JsonObject | undefined
+  error: string | undefined
+}
+
 /** 某份文件里某个 name 的存在性（JSON 没有 undefined 值，所以必须显式带 present） */
 interface SideEntry {
   present: boolean
@@ -472,50 +479,134 @@ export function createMcpConfigStore(options: McpConfigStoreOptions = {}): McpCo
    * 判定不出来的情况一律 `unknown` 并给出 error —— 与其猜，不如说不知道。
    * 项目级 `.pi/settings.json` 也能覆盖，这里只看用户级（v1 范围，见 §7 约束 20）。
    */
-  function detectRuntime(): McpRuntimeView {
-    const settingsPath = join(agentDir, 'settings.json')
-    if (!existsSync(settingsPath)) return { builtin: 'on', owners: [] }
+  /** 读一份 settings.json 并解析成对象（不存在 / 坏 JSON / 非对象都只记录，不抛） */
+  function readSettings(path: string, label: string): SettingsState {
+    if (!existsSync(path)) return { path, config: undefined, error: undefined }
     let text: string
     try {
-      text = readFileSync(settingsPath, 'utf8')
+      text = readFileSync(path, 'utf8')
     } catch (error) {
-      return {
-        builtin: 'unknown',
-        owners: [],
-        error: errText('无法读取 settings.json', error)
-      }
+      return { path, config: undefined, error: errText(`无法读取 ${label}`, error) }
     }
-    if (text.trim() === '') return { builtin: 'on', owners: [] }
+    if (text.trim() === '') return { path, config: {}, error: undefined }
     let parsed: unknown
     try {
       parsed = JSON.parse(text)
     } catch (error) {
-      return {
-        builtin: 'unknown',
-        owners: [],
-        error: errText('settings.json 不是合法 JSON，无法判断内置 MCP 是否启用', error)
-      }
+      return { path, config: undefined, error: errText(`${label}不是合法 JSON`, error) }
     }
     if (!isObject(parsed)) {
+      const error = `${label}顶层不是 JSON 对象（实际是${typeName(parsed)}）`
+      return { path, config: undefined, error }
+    }
+    return { path, config: parsed, error: undefined }
+  }
+
+  /** settings 里的字符串数组项（非字符串/空白一律忽略） */
+  function listOf(config: JsonObject | undefined, key: string): string[] {
+    const value = config === undefined ? undefined : config[key]
+    if (!Array.isArray(value)) return []
+    return value
+      .filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+      .map((item) => item.trim())
+  }
+
+  /**
+   * 该文件对 `builtin:mcp` 有没有明确表态。
+   *
+   * pi 文档（settings.md）：项目设置里的 `+builtin:<name>` / `-builtin:<name>` **覆盖**
+   * 用户设置里的同一条。所以「表态」要比「有没有数组」更细：`+builtin:mcp` 是显式开启，
+   * 能盖掉用户级的关闭。
+   */
+  function builtinMcpFlag(state: SettingsState): { flag: 'on' | 'off'; entry: string } | undefined {
+    const entries = listOf(state.config, 'extensions')
+    const off = entries.find((entry) => entry === '-builtin:mcp')
+    if (off !== undefined) return { flag: 'off', entry: off }
+    const on = entries.find((entry) => entry === '+builtin:mcp')
+    if (on !== undefined) return { flag: 'on', entry: on }
+    return undefined
+  }
+
+  /** 该文件声明的 MCP 适配器包（启发式：包名里带 `mcp-adapter`） */
+  function mcpAdaptersOf(state: SettingsState): string[] {
+    return listOf(state.config, 'packages').filter((entry) => /mcp[-_]?adapter/i.test(entry))
+  }
+
+  /**
+   * 会话内 MCP 到底由谁提供（A43 / v0.17.3）。
+   *
+   * 读**两份** settings.json（用户级 `<agentDir>/settings.json` 与项目级
+   * `<workspace>/.pi/settings.json`），因为它们的作用方式不同（docs/settings.md）：
+   * - `extensions` 里的 `+builtin:mcp` / `-builtin:mcp`：**项目覆盖用户**（谁表态谁算）；
+   * - `packages`：两份**并集**生效（项目新增的适配器一样会接管 `/mcp`）。
+   *
+   * 判定顺序（前一条能定案就不再往下走）：
+   * 1. 项目级明确表态 `-builtin:mcp` → off；
+   * 2. 用户级明确表态 `-builtin:mcp` 且项目没表态 → off；
+   * 3. 任一份声明了 mcp 适配器 → replaced（项目显式 `+builtin:mcp` 也挡不住扩展注册 `/mcp`）；
+   * 4. 任一份明确 `+builtin:mcp` → on；
+   * 5. 两份都读不干净（坏 JSON / 权限）→ unknown + 可读 error，绝不猜；
+   * 6. 其余 → on。
+   *
+   * `sourcePath` 回传作出判断的那份文件，UI 才能告诉用户「去改哪个」。
+   */
+  function detectRuntime(root: string | undefined): McpRuntimeView {
+    const userState = readSettings(join(agentDir, 'settings.json'), '用户级 settings.json')
+    const projectState =
+      root === undefined
+        ? undefined
+        : readSettings(join(root, '.pi', 'settings.json'), '项目级 settings.json')
+
+    const projectFlag = projectState === undefined ? undefined : builtinMcpFlag(projectState)
+    const userFlag = builtinMcpFlag(userState)
+    // 项目表态优先（docs/settings.md：项目里的 +builtin / -builtin 覆盖用户设置）
+    const flag = projectFlag ?? userFlag
+    const flagSource = projectFlag !== undefined ? projectState?.path : userState.path
+
+    // packages 是并集：项目里装的适配器同样会注册 `/mcp`
+    const userAdapters = mcpAdaptersOf(userState)
+    const projectAdapters = projectState === undefined ? [] : mcpAdaptersOf(projectState)
+    const adapters = [...userAdapters, ...projectAdapters]
+
+    // 「被扩展接管」优先于「内置被关」：两者同时出现时，会话里真正提供 MCP 的是扩展。
+    // 这时只报 off 会误导用户去删 `-builtin:mcp`（删了也还是被接管）。owners 同时带上
+    // 关闭条目，让 UI 能把两件事都说出来。
+    if (adapters.length > 0) {
+      const adapterSource = userAdapters.length > 0 ? userState.path : projectState?.path
+      const owners = [...adapters, ...(flag?.flag === 'off' ? [flag.entry] : [])]
       return {
-        builtin: 'unknown',
-        owners: [],
-        error: `settings.json 顶层不是 JSON 对象（实际是${typeName(parsed)}），无法判断内置 MCP 是否启用`
+        builtin: 'replaced',
+        owners,
+        ...(adapterSource === undefined ? {} : { sourcePath: adapterSource })
       }
     }
 
-    const listOf = (key: string): string[] => {
-      const value = parsed[key]
-      if (!Array.isArray(value)) return []
-      return value.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+    if (flag?.flag === 'off') {
+      return {
+        builtin: 'off',
+        owners: [flag.entry],
+        ...(flagSource === undefined ? {} : { sourcePath: flagSource })
+      }
+    }
+    if (flag?.flag === 'on') {
+      return {
+        builtin: 'on',
+        owners: [],
+        ...(flagSource === undefined ? {} : { sourcePath: flagSource })
+      }
     }
 
-    const disabledBy = listOf('extensions').filter((entry) => entry.trim() === '-builtin:mcp')
-    if (disabledBy.length > 0) return { builtin: 'off', owners: disabledBy }
-
-    // 启发式：pi-mcp-adapter 这类包会自己注册 `/mcp`，pi 便不再读 mcp.json
-    const replacers = listOf('packages').filter((entry) => /mcp[-_]?adapter/i.test(entry))
-    if (replacers.length > 0) return { builtin: 'replaced', owners: replacers }
+    const broken = [userState, projectState].find(
+      (state): state is SettingsState => state !== undefined && state.error !== undefined
+    )
+    if (broken !== undefined) {
+      return {
+        builtin: 'unknown',
+        owners: [],
+        error: broken.error ?? '读不到 settings.json',
+        sourcePath: broken.path
+      }
+    }
 
     return { builtin: 'on', owners: [] }
   }
@@ -822,7 +913,7 @@ export function createMcpConfigStore(options: McpConfigStoreOptions = {}): McpCo
       globalPath,
       globalExists: globalState.exists,
       piAvailable,
-      runtime: detectRuntime(),
+      runtime: detectRuntime(root),
       servers,
       warnings
     }

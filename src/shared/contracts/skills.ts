@@ -37,6 +37,17 @@ export const skillInstallInputSchema = z
     sessionFile: z.string().min(1).max(2048).optional()
   })
   .strict()
+  /**
+   * 会话引用互斥（与 `pkg:*` / `mcp:*` 同一条规则）。
+   *
+   * 为什么必须有：renderer 侧的任务对象可以**同时**持有 `sessionKey` 与 `filePath`
+   * （活跃会话在 `session:state` 回填后），顺手摊平就会一次带两个。两者同时出现时
+   * 「以哪个为准」没有唯一答案，与其猜不如拒 —— 客户端侧统一用
+   * `renderer/lib/session-ref.ts#toSessionRef` 收敛成互斥形态。
+   */
+  .refine((value) => !(value.sessionKey !== undefined && value.sessionFile !== undefined), {
+    message: 'sessionKey 与 sessionFile 只能传一个'
+  })
 
 export type SkillInstallInput = z.infer<typeof skillInstallInputSchema>
 

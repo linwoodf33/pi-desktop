@@ -581,10 +581,19 @@ describe('A43 运行时可用性：会话内 MCP 由谁提供', () => {
     expect(store().read().runtime).toEqual({ builtin: 'on', owners: [] })
   })
 
-  it('S23 extensions 含 -builtin:mcp：判定为关闭，并回传该条目原文', () => {
+  it('S23 关了内置 MCP 又装了适配器：报 replaced（会话里真正提供 MCP 的是扩展）', () => {
     writeSettings({ extensions: ['-builtin:mcp'], packages: ['npm:pi-mcp-adapter'] })
     const runtime = store().read().runtime
-    // 关闭是权威信号，优先于「被扩展接管」的推断
+    // 这时只报 off 会误导用户去删 -builtin:mcp（删了也还是被接管），
+    // 所以 replaced 优先，owners 同时带上关闭条目
+    expect(runtime.builtin).toBe('replaced')
+    expect(runtime.owners).toContain('npm:pi-mcp-adapter')
+    expect(runtime.owners).toContain('-builtin:mcp')
+  })
+
+  it('S23b 只关了内置、没装适配器：判定为关闭并回传该条目', () => {
+    writeSettings({ extensions: ['-builtin:mcp'] })
+    const runtime = store().read().runtime
     expect(runtime.builtin).toBe('off')
     expect(runtime.owners).toEqual(['-builtin:mcp'])
   })
@@ -615,6 +624,62 @@ describe('A43 运行时可用性：会话内 MCP 由谁提供', () => {
 
   it('S26 extensions/packages 里的非字符串条目被忽略，不炸', () => {
     writeSettings({ extensions: [null, 42, '-builtin:mcp'], packages: [null] })
-    expect(store().read().runtime).toEqual({ builtin: 'off', owners: ['-builtin:mcp'] })
+    const runtime = store().read().runtime
+    expect(runtime.builtin).toBe('off')
+    expect(runtime.owners).toEqual(['-builtin:mcp'])
+    // 回传「去改哪个文件」：用户级 settings.json
+    expect(runtime.sourcePath).toBe(join(agentDir, 'settings.json'))
+  })
+
+  function writeProjectSettings(value: unknown): void {
+    mkdirSync(join(workspace, '.pi'), { recursive: true })
+    writeFileSync(
+      join(workspace, '.pi', 'settings.json'),
+      `${JSON.stringify(value, null, 2)}
+`,
+      'utf8'
+    )
+  }
+
+  it('S27 项目级 settings 关闭内置 MCP：判定 off，来源是项目级文件', () => {
+    writeProjectSettings({ extensions: ['-builtin:mcp'] })
+    const runtime = store().read(workspace).runtime
+    expect(runtime.builtin).toBe('off')
+    expect(runtime.owners).toEqual(['-builtin:mcp'])
+    expect(runtime.sourcePath).toBe(join(workspace, '.pi', 'settings.json'))
+  })
+
+  it('S28 用户级关闭、项目级 +builtin:mcp：项目覆盖用户 → on', () => {
+    writeSettings({ extensions: ['-builtin:mcp'] })
+    writeProjectSettings({ extensions: ['+builtin:mcp'] })
+    const runtime = store().read(workspace).runtime
+    expect(runtime.builtin).toBe('on')
+    expect(runtime.owners).toEqual([])
+  })
+
+  it('S29 用户级关闭、但项目里装了适配器：仍是 replaced（packages 是并集）', () => {
+    writeSettings({ extensions: ['-builtin:mcp'] })
+    writeProjectSettings({ packages: ['npm:pi-mcp-adapter'] })
+    const runtime = store().read(workspace).runtime
+    // 项目级没对 builtin 表态 → 用户的 off 生效，但扩展接管优先呈现（会话里真正发生的事）
+    expect(runtime.builtin).toBe('replaced')
+    expect(runtime.owners).toContain('npm:pi-mcp-adapter')
+  })
+
+  it('S30 项目级 settings 坏 JSON：unknown + 指明是哪个文件', () => {
+    mkdirSync(join(workspace, '.pi'), { recursive: true })
+    writeFileSync(join(workspace, '.pi', 'settings.json'), '{ "extensions": [', 'utf8')
+    const runtime = store().read(workspace).runtime
+    expect(runtime.builtin).toBe('unknown')
+    expect(runtime.sourcePath).toBe(join(workspace, '.pi', 'settings.json'))
+    expect(runtime.error).toMatch(/JSON/)
+  })
+
+  it('S31 没有 projectRoot 时不读项目级（只看用户级）', () => {
+    writeProjectSettings({ extensions: ['-builtin:mcp'] })
+    writeSettings({ packages: [] })
+    expect(store().read().runtime.builtin).toBe('on')
+    // 传了 workspace 才看得到项目级表态
+    expect(store().read(workspace).runtime.builtin).toBe('off')
   })
 })

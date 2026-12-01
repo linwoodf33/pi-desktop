@@ -310,3 +310,41 @@ describe('A43：连接器（MCP）入参 schema', () => {
     expect(upsert.safeParse({ ...base, exposure: 'hidden' }).success).toBe(true)
   })
 })
+
+/**
+ * `skills:*` 的会话引用互斥（v0.17.3 补齐）。
+ *
+ * `pkg:*` 与 `mcp:*` 早就写着「两者只能传一个」，`skills:install` 之前漏了这条：
+ * 活跃任务同时持有 sessionKey 与 filePath 时，一次带两个也能过校验，主进程只能按自己的
+ * 判断挑一个 —— 契约层面的模糊地带。现在三条通道口径一致。
+ */
+describe('v0.17.3：skills 安装的会话引用互斥', () => {
+  const install = getInputSchema(IPC_INVOKE_CHANNELS.skillsInstall)
+  const base = {
+    url: 'https://example.com/skills/demo/SKILL.md',
+    scope: 'project'
+  }
+
+  it('只带一个引用 / 都不带：通过', () => {
+    expect(install.safeParse(base).success).toBe(true)
+    expect(install.safeParse({ ...base, sessionKey: 'sess-1' }).success).toBe(true)
+    expect(install.safeParse({ ...base, sessionFile: 'C:/sessions/a.jsonl' }).success).toBe(true)
+  })
+
+  it('两个同时带：拒绝（与 pkg/mcp 同一口径）', () => {
+    const result = install.safeParse({
+      ...base,
+      sessionKey: 'sess-1',
+      sessionFile: 'C:/sessions/a.jsonl'
+    })
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.error.issues.map((issue) => issue.message).join(' ')).toContain('只能传一个')
+    }
+  })
+
+  it('空串引用不算「带了」以外的惊喜：仍按 min(1) 拒绝', () => {
+    expect(install.safeParse({ ...base, sessionKey: '' }).success).toBe(false)
+    expect(install.safeParse({ ...base, sessionFile: '' }).success).toBe(false)
+  })
+})

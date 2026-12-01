@@ -300,6 +300,8 @@ export const mcpRuntimeViewSchema = z
     builtin: mcpBuiltinStateSchema,
     /** 作出该判断的配置条目原文（`-builtin:mcp` / `npm:pi-mcp-adapter` 等），用于提示文案 */
     owners: z.array(z.string()),
+    /** 作出该判断的 settings.json 绝对路径（用户级或项目级），便于用户直接去改 */
+    sourcePath: z.string().optional(),
     /** 读 settings.json 失败时的可读说明（不影响其它字段） */
     error: z.string().optional()
   })

@@ -1,5 +1,31 @@
 # 更新日志（Changelog）
 
+## v0.17.3（2026-12-01）
+
+MCP 可用性判定覆盖**项目级** `settings.json`；`skills:install` 补齐会话引用互斥。
+
+### 功能
+
+- **项目级 settings 参与判定**：`mcp:list#runtime` 现在同时读用户级 `<agentDir>/settings.json`
+  与项目级 `<workspace>/.pi/settings.json`，按 pi 的规则合并：
+  `+builtin:mcp` / `-builtin:mcp` **项目覆盖用户**；`packages` 取**并集**（项目里装的适配器
+  一样会接管 `/mcp`）。
+- **「接管」优先于「关闭」**：两者同时出现时（你机器的形态），提示会说「由扩展接管，请用它的
+  `/mcp`」，而不是让人去删 `-builtin:mcp`——删了也还是被接管，那样等于给错建议。
+- 提示里带**具体文件路径**（`runtime.sourcePath`），用户知道该改哪一个。
+
+### 契约一致性
+
+- `skills:install` 补上「`sessionKey` 与 `sessionFile` 只能传一个」的 refine，与 `pkg:*` /
+  `mcp:*` 三处口径一致。此前活跃任务同时持有两者时，一次带两个也能过校验，主进程只能各自
+  猜「以哪个为准」。
+
+### 边界
+
+- 「被扩展接管」仍是**按包名**（`mcp-adapter`）认的启发式：pi 不提供「某个包注册了哪些命令」
+  的查询，只能保守判断。
+- 只读，不写任何 settings；读不到 / 坏 JSON 一律 `unknown` 并说明是哪个文件。
+
 ## v0.17.2（2026-12-01）
 
 连接器面板会告诉你「当前 MCP 在会话里到底能不能用」。

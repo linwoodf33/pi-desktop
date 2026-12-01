@@ -444,6 +444,7 @@ function RuntimeBanner({
 }): React.JSX.Element | null {
   if (runtime === undefined || runtime.builtin === 'on') return null
   const owners = runtime.owners.length === 0 ? '（未记录来源）' : runtime.owners.join('、')
+  const where = runtime.sourcePath === undefined ? 'settings.json' : runtime.sourcePath
 
   if (runtime.builtin === 'off') {
     return (
@@ -452,33 +453,35 @@ function RuntimeBanner({
         role="status"
         data-testid="connectors-runtime-warning"
       >
-        <b>内置 MCP 已关闭</b>（settings.json 的 <code>extensions</code> 里有 <code>{owners}</code>
-        ）：会话里不会加载这里的任何服务器，配置只对 <code>pi mcp</code>{' '}
-        命令行生效。「测试连接」仍走内置实现，所以结果仅供参考。要恢复，请从 settings.json
-        移除该条目并重启会话。
+        <b>内置 MCP 已关闭</b>（<code>{where}</code> 的 <code>extensions</code> 里有{' '}
+        <code>{owners}</code>）：会话里不会加载这里的任何服务器，配置只对 <code>pi mcp</code>{' '}
+        命令行生效。「测试连接」仍走内置实现，所以结果仅供参考。要恢复，请从该文件移除这条并重启会话。
       </p>
     )
   }
 
   if (runtime.builtin === 'replaced') {
+    const alsoOff = runtime.owners.includes('-builtin:mcp')
     return (
       <p
         className="connectors__runtime connectors__runtime--warn"
         role="status"
         data-testid="connectors-runtime-warning"
       >
-        <b>会话内的 MCP 由扩展接管</b>（<code>{owners}</code>）：该扩展自己注册了 <code>/mcp</code>
-        ，pi 不再读 <code>mcp.json</code>。这里改的配置只在 <code>pi mcp</code>{' '}
-        命令行生效；会话内的服务器请用扩展的 <code>/mcp</code> 管理。
+        <b>会话内的 MCP 由扩展接管</b>（<code>{where}</code> 的 <code>packages</code>：
+        <code>{owners}</code>）：该扩展自己注册了 <code>/mcp</code>，pi 不再读 <code>mcp.json</code>
+        。这里改的配置只在 <code>pi mcp</code> 命令行生效，会话内的服务器请用 扩展的{' '}
+        <code>/mcp</code> 管理。
+        {alsoOff ? ' 另外，内置 MCP 也被 -builtin:mcp 关掉了。' : ''}
       </p>
     )
   }
 
   return (
     <p className="connectors__runtime" role="status" data-testid="connectors-runtime-unknown">
-      读不到 pi 的 settings.json，无法判断会话内 MCP 是否由内置实现提供
-      {runtime.error === undefined ? '' : `（${runtime.error}）`}。若配了服务器却不见生效， 请先在
-      pi 侧确认 MCP 是否被扩展接管。
+      读不到 <code>{where}</code>，无法判断会话内 MCP 是否由内置实现提供
+      {runtime.error === undefined ? '' : `（${runtime.error}）`}。若配了服务器却不见生效，请先在 pi
+      侧确认 MCP 是否被扩展接管。
     </p>
   )
 }

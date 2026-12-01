@@ -388,10 +388,7 @@ describe('A43 连接器面板 —— 会话内 MCP 不可用提示', () => {
   let launched: LaunchedApp
 
   beforeAll(async () => {
-    // 用户真实踩过的形态：settings.json 关掉内置 MCP（此时 mcp.json 只在命令行生效）
-    launched = await launchApp('runtime-off', {
-      settings: { extensions: ['-builtin:mcp'], packages: ['npm:pi-mcp-adapter'] }
-    })
+    launched = await launchApp('runtime-off', { settings: { extensions: ['-builtin:mcp'] } })
   }, 180_000)
 
   afterAll(async () => {
@@ -413,5 +410,36 @@ describe('A43 连接器面板 —— 会话内 MCP 不可用提示', () => {
     expect(text).toContain('内置 MCP 已关闭')
     expect(text).toContain('-builtin:mcp')
     expect(text).toContain('pi mcp')
+  }, 120_000)
+})
+
+describe('A43 连接器面板 —— 会话内 MCP 被扩展接管', () => {
+  let launched: LaunchedApp
+
+  beforeAll(async () => {
+    // 用户机器的真实形态：装了注册 `/mcp` 的适配器（此时 mcp.json 同样不生效）
+    launched = await launchApp('runtime-replaced', {
+      settings: { packages: ['npm:pi-mcp-adapter'] }
+    })
+  }, 180_000)
+
+  afterAll(async () => {
+    await launched?.app.close().catch(() => {})
+    if (launched !== undefined) {
+      await rm(launched.tempRoot, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+
+  it('E10 被扩展接管时，提示指向扩展的 /mcp 而不是让人去删配置', async () => {
+    const { page } = launched
+    await page.click('[data-testid="open-connectors"]')
+    await page.waitForSelector('[data-testid="connectors-panel"]', { timeout: 20_000 })
+
+    const warning = page.locator('[data-testid="connectors-runtime-warning"]')
+    await expect.poll(async () => warning.count(), { timeout: 20_000 }).toBe(1)
+    const text = (await warning.textContent()) ?? ''
+    expect(text).toContain('由扩展接管')
+    expect(text).toContain('pi-mcp-adapter')
+    expect(text).toContain('/mcp')
   }, 120_000)
 })
