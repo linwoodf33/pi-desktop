@@ -50,9 +50,15 @@ export const sessionCreateInputSchema = z
   })
   .strict()
 
-/** A18：列 agent 目录时可以带工作目录（用于扫描项目级 `.pi/agents`） */
+/**
+ * A18：列 agent 目录时可以带工作目录（用于扫描项目级 `.pi/agents`）。
+ * `force` 让用户能主动重试探测（超时不再需要重启应用）。
+ */
 export const agentsListInputSchema = z
-  .object({ cwd: z.string().min(1).max(2048).optional() })
+  .object({
+    cwd: z.string().min(1).max(2048).optional(),
+    force: z.boolean().optional()
+  })
   .strict()
 
 export const sessionResumeInputSchema = z

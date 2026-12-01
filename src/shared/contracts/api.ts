@@ -220,10 +220,12 @@ export interface PiInvokeApi {
   }
   agents: {
     /**
-     * 可用 agent 目录（只读）。`supportsAgentFlag=false` 表示 pi 没注册 `--agent`
-     * （通常是没装 pi-open-agents 扩展），此时 UI 不应显示选择器。
+     * 可用 agent 目录（只读）。`probe` 是三态结论：
+     * `unsupported`（pi 没注册 `--agent`，通常是没装 pi-open-agents）与
+     * `unknown`（探测超时/spawn 失败）必须分开呈现 —— 后者应给「重试」。
+     * `force` 忽略缓存重新探测（进行中的探测会被复用）。
      */
-    list(input?: { cwd?: string }): Promise<Result<AgentCatalogView>>
+    list(input?: { cwd?: string; force?: boolean }): Promise<Result<AgentCatalogView>>
   }
   models: {
     /** apiKey 只返回 `hasApiKey` / `apiKeyHint`，明文不出主进程 */

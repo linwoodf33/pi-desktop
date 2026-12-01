@@ -35,6 +35,7 @@ import type {
 } from '../../shared/contracts/types'
 import type { PiUpdateApplyInput } from '../../shared/contracts/update'
 
+import type { AgentCatalogView } from '../../shared/contracts/agents'
 import { isAgentNameSwitchable } from '../../shared/contracts/agents'
 import { IpcFailure } from '../../shared/contracts/result'
 
@@ -165,8 +166,9 @@ const DEFAULT_TIMEOUTS: Partial<Record<InvokeChannel, number>> = {
   [IPC_INVOKE_CHANNELS.modelsRemoveProvider]: 10_000,
   [IPC_INVOKE_CHANNELS.modelsUpsertModel]: 10_000,
   [IPC_INVOKE_CHANNELS.modelsRemoveModel]: 10_000,
-  // agent 目录：扫本地目录 + 一次 `pi --help` 能力探测（有 60s 缓存）
-  [IPC_INVOKE_CHANNELS.agentsList]: 20_000,
+  // agent 目录：扫本地目录 + 一次 `pi --help` 能力探测
+  // 探测默认 25s 超时（`pi --help` 会加载全部扩展），这里必须留出余量
+  [IPC_INVOKE_CHANNELS.agentsList]: 35_000,
   // A31：扫本地技能目录（只读 readdir）
   [IPC_INVOKE_CHANNELS.skillsList]: 15_000,
   // A32：下载技能（网络请求，给 20s；服务层自身有 15s 下载超时）
@@ -206,6 +208,30 @@ type FsListArtifactsInput = z.infer<typeof fsListArtifactsInputSchema>
 type FsDiffInput = z.infer<typeof fsDiffInputSchema>
 type FsReadTextInput = z.infer<typeof fsReadTextInputSchema>
 type ArtifactOpenInput = z.infer<typeof artifactOpenInputSchema>
+
+/**
+ * `--agent` 能力不可用时的拒绝文案（`session:create` 与 `session:switchAgent` 共用）。
+ *
+ * 三态里走到这里的只有 `unsupported` / `unknown`，两者含义完全不同：
+ * - `unsupported`：**读到了** help 且没有 `--agent` → 基本等于没装 pi-open-agents，可以直说；
+ * - `unknown`：探测超时 / spawn 失败 / 还没定位 pi → 这是「不知道」。此时说「需要安装扩展」
+ *   正是用户被误导的那句（一次瞬时超时就让人去重装扩展），所以只说「无法确认」+ 可重试，
+ *   并把主进程已有的诊断（elapsedMs / launchKind / note 里的 displayPath 与真实 timeoutMs）带上。
+ *
+ * 两个分支都**保持拒绝**：pi 对未注册的 flag 是 `Error: Unknown option: --agent` 直接起不来。
+ */
+function describeAgentFlagUnavailable(view: AgentCatalogView): string {
+  if (view.probe === 'unsupported') {
+    return '当前 pi 未注册 --agent（需要安装 pi-open-agents 扩展）'
+  }
+  const diagnostics = [
+    ...(view.elapsedMs === undefined ? [] : [`elapsedMs=${view.elapsedMs}`]),
+    ...(view.launchKind === undefined ? [] : [`launchKind=${view.launchKind}`]),
+    ...(view.note === undefined ? [] : [view.note])
+  ]
+  const suffix = diagnostics.length === 0 ? '' : `（${diagnostics.join(' · ')}）`
+  return `无法确认 pi 是否支持 --agent（本次检测超时/失败），请稍后重试${suffix}`
+}
 
 export function createRouter(
   deps: RouterDeps,
@@ -532,10 +558,7 @@ export function createRouter(
         if (input.agent !== undefined) {
           const view = await deps.agentCatalog.list(input.cwd)
           if (!view.supportsAgentFlag) {
-            throw new IpcFailure(
-              'VALIDATION',
-              '当前 pi 未注册 --agent（需要安装 pi-open-agents 扩展）'
-            )
+            throw new IpcFailure('VALIDATION', describeAgentFlagUnavailable(view))
           }
           if (!deps.agentCatalog.has(view, input.agent)) {
             throw new IpcFailure('VALIDATION', `未知 agent：${input.agent}`)
@@ -584,10 +607,7 @@ export function createRouter(
         const cwd = service.workspaceOf(input.sessionKey) ?? defaultCwd()
         const view = await deps.agentCatalog.list(cwd)
         if (!view.supportsAgentFlag) {
-          throw new IpcFailure(
-            'VALIDATION',
-            '当前 pi 未注册 --agent（需要安装 pi-open-agents 扩展）'
-          )
+          throw new IpcFailure('VALIDATION', describeAgentFlagUnavailable(view))
         }
         if (input.agent !== null) {
           if (!deps.agentCatalog.has(view, input.agent)) {
@@ -754,8 +774,9 @@ export function createRouter(
     },
 
     [IPC_INVOKE_CHANNELS.agentsList]: (raw) => {
-      const input = raw as { cwd?: string }
-      return deps.agentCatalog.list(input.cwd)
+      const input = raw as { cwd?: string; force?: boolean }
+      // `force`：用户点「重试」时绕过缓存；进行中的探测仍会复用（不重复 spawn）
+      return deps.agentCatalog.list(input.cwd, input.force === true ? { force: true } : {})
     },
 
     /**

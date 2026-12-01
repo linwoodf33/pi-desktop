@@ -134,7 +134,50 @@ function recordPidFile() {
  * `MOCK_PI_HELP_HAS_AGENT=0` 可模拟「扩展没装」的情形。
  */
 if (argv.includes('--help') || argv.includes('-h')) {
-  const withAgent = process.env['MOCK_PI_HELP_HAS_AGENT'] !== '0'
+  /**
+   * E2E（agent 探测重试）：把 `--help` 的每次调用追加到 `MOCK_PI_HELP_LOG`，
+   * 用来断言「点重试确实重新 spawn 了一次探测」（而不是只改 UI）。
+   */
+  const helpLog = process.env['MOCK_PI_HELP_LOG']
+  if (helpLog !== undefined && helpLog.length > 0) {
+    try {
+      appendFileSync(helpLog, `${Date.now()}\n`, 'utf8')
+    } catch {
+      /* 夹具落盘失败不影响协议行为 */
+    }
+  }
+  /**
+   * 能力可以**运行期**翻转：`MOCK_PI_HELP_HAS_AGENT_FILE` 存在时按文件内容判定
+   * （'1' = 已装扩展）。E2E 用它模拟「应用运行中装上了 pi-open-agents」，
+   * 再点「重试」验证 force 穿透 unsupported 的 600s 缓存。
+   */
+  const flagFile = process.env['MOCK_PI_HELP_HAS_AGENT_FILE']
+  let withAgent = process.env['MOCK_PI_HELP_HAS_AGENT'] !== '0'
+  if (flagFile !== undefined && flagFile.length > 0) {
+    try {
+      withAgent = readFileSync(flagFile, 'utf8').trim() !== '0'
+    } catch {
+      /* 文件不存在：沿用 env 默认 */
+    }
+  }
+  /**
+   * `--help` 挂起（`MOCK_PI_HELP_HANG_FILE` 存在时）：模拟探测超时 → `probe: 'unknown'`。
+   * E2E 删掉该文件后再点重试，就能看到「已重试 → 恢复正常」。
+   */
+  const hangFile = process.env['MOCK_PI_HELP_HANG_FILE']
+  if (hangFile !== undefined && hangFile.length > 0) {
+    let hang = false
+    try {
+      hang = readFileSync(hangFile, 'utf8').trim() !== '0'
+    } catch {
+      /* 文件不存在：不挂起 */
+    }
+    if (hang) {
+      const hangMs = Number(process.env['MOCK_PI_HELP_HANG_MS'] ?? '30000')
+      await new Promise((resolve) => setTimeout(resolve, Number.isFinite(hangMs) ? hangMs : 30000))
+      process.exit(1)
+    }
+  }
   process.stdout.write(
     [
       'Usage: pi [options]',

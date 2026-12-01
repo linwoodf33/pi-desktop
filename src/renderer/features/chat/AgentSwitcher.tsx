@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 
 import type { AgentCatalogView } from '../../../shared/contracts/agents'
 import { isAgentNameSwitchable } from '../../../shared/contracts/agents'
+import { describeAgentProbeFailure, shouldOfferAgentProbeRetry } from '../../lib/agent-probe'
 import { buildAgentTree } from '../../lib/agent-tree'
 import { getApi } from '../../lib/client'
 
@@ -11,7 +12,9 @@ import { getApi } from '../../lib/client'
  * 关键决策（方案 ② D）：
  * - **就地升级** A38 的展示位：`<summary>` 沿用 `data-testid="composer-agent"`，
  *   既有 e2e 的 `toContain` 断言继续成立，减少回归面；
- * - 目录**懒加载**：首次展开才 `agents:list`（主进程 `pi --help` 探测有 60s 缓存）；
+ * - 目录**懒加载**：首次展开才 `agents:list`（主进程探测有缓存），
+ *   `probe === 'unknown' | 'unsupported'` 时给「重试」（force 绕过缓存，不必重启应用）；
+ *   `unsupported` 也缓存 600s —— 运行中装上 pi-open-agents 后不该等 10 分钟才自愈；
  * - 不可用时**不隐藏控件**（A33 教训）：summary 常驻，body 里给原因、按钮禁用，
  *   否则用户看到的是「控件凭空消失」；
  * - 六种禁用原因同时写进 `<summary title>` 与 hint（F1 静默失败 / F4 单 token / F6 仅 idle /
@@ -43,6 +46,8 @@ export function AgentSwitcher({
   /** `undefined` = 还没探测（懒加载）；探测完成后才有内容 */
   const [catalog, setCatalog] = useState<AgentCatalogView | undefined>(undefined)
   const [loading, setLoading] = useState(false)
+  /** 本组件点过「重试」：force 探测可能拿到同一结论，文案要体现「已重试」 */
+  const [retried, setRetried] = useState(false)
   const [selected, setSelected] = useState(current ?? '')
   const [syncedCurrent, setSyncedCurrent] = useState(current)
   if (syncedCurrent !== current) {
@@ -53,15 +58,20 @@ export function AgentSwitcher({
 
   const tree = useMemo(() => buildAgentTree(catalog?.agents ?? []), [catalog])
 
-  const load = async (): Promise<void> => {
-    if (catalog !== undefined || loading) return
+  /** `force=true`：用户点「重试」时绕过主进程缓存（不再永久短路） */
+  const load = async (force = false): Promise<void> => {
+    if (loading) return
+    if (!force && catalog !== undefined) return
     const api = getApi()
     if (api === undefined) return
     setLoading(true)
     try {
-      const result = await api.agents.list({ cwd })
+      const result = await api.agents.list(force ? { cwd, force: true } : { cwd })
       if (result.ok) setCatalog(result.data)
     } finally {
+      // 探测完成后才标记「已重试」：即便返回的仍是同一失败结论也要让用户看到反馈，
+      // 但不要在还在探测时就先说「已重试」（按钮此时是「重试中…」）。
+      if (force) setRetried(true)
       setLoading(false)
     }
   }
@@ -87,7 +97,7 @@ export function AgentSwitcher({
           : catalog === undefined
             ? '正在检测可用的专家…'
             : !catalog.supportsAgentFlag
-              ? (catalog.note ?? '当前 pi 未注册 --agent（需要安装 pi-open-agents 扩展）')
+              ? describeAgentProbeFailure(catalog, { retried })
               : catalog.agents.length === 0
                 ? '未发现可用的专家：放到 ~/.pi/agent/agents/ 或项目 .pi/agents/'
                 : undefined
@@ -165,6 +175,19 @@ export function AgentSwitcher({
         >
           {switching ? '切换中…' : '切换'}
         </button>
+        {shouldOfferAgentProbeRetry(catalog) ? (
+          <button
+            type="button"
+            className="btn btn--small"
+            data-testid="agent-switch-retry"
+            disabled={loading}
+            onClick={() => {
+              void load(true)
+            }}
+          >
+            {loading ? '重试中…' : '重试'}
+          </button>
+        ) : null}
         <span className="field__hint" data-testid="agent-switch-hint">
           {hint}
         </span>

@@ -35,11 +35,29 @@ export const agentSummarySchema = z.object({
 
 export type AgentSummary = z.infer<typeof agentSummarySchema>
 
+/**
+ * 能力探测的三态结论。
+ *
+ * - `ok`：help 里有 `--agent`；
+ * - `unsupported`：**读到了** help 但没有 `--agent`（基本等于没装 pi-open-agents）；
+ * - `unknown`：探测超时 / spawn 失败 / 还没定位 pi —— 这是「不知道」，不是「不支持」。
+ *
+ * 为什么不用布尔：旧实现把超时也算成 `false`，UI 就会误导用户去装扩展。
+ */
+export const agentProbeOutcomeSchema = z.enum(['ok', 'unsupported', 'unknown'])
+
+export type AgentProbeOutcome = z.infer<typeof agentProbeOutcomeSchema>
+
 export const agentCatalogViewSchema = z.object({
   agents: z.array(agentSummarySchema),
-  /** pi 是否支持 `--agent`（`pi --help` 探测）；false 时 UI 不应显示选择器 */
+  /** 兼容字段：`probe === 'ok'`（既有 renderer / e2e 只看它） */
   supportsAgentFlag: z.boolean(),
-  /** 探测失败或未定位 pi 时的可读说明 */
+  probe: agentProbeOutcomeSchema,
+  /** 探测耗时（诊断用） */
+  elapsedMs: z.number().optional(),
+  /** pi 的启动形态（`node-shim` / `cmd-shim` / `direct`；排查 PATH 差异用） */
+  launchKind: z.string().optional(),
+  /** 探测失败或未定位 pi 时的可读说明（含诊断字段，可安全展示） */
   note: z.string().optional()
 })
 

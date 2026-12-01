@@ -62,6 +62,14 @@ function fakeCapture(helpText: string): {
 
 const launchSpec = { command: 'pi', prefixArgs: [] as string[] }
 
+/** 带启动形态与展示路径的 spec：诊断字段要用到它们 */
+const richSpec = {
+  command: 'C:\\node\\node.exe',
+  prefixArgs: [] as string[],
+  displayPath: 'C:\\pi\\pi.cmd',
+  launchKind: 'node-shim' as const
+}
+
 describe('parseFrontmatter', () => {
   it('解析单层 key: value', () => {
     const fields = parseFrontmatter(
@@ -134,6 +142,7 @@ describe('能力探测：--agent 是否可用', () => {
 
     const view = await catalog.list()
     expect(view.supportsAgentFlag).toBe(true)
+    expect(view.probe).toBe('ok')
     expect(view.note).toBeUndefined()
     expect(capture.calls).toEqual([['--help']])
   })
@@ -146,6 +155,8 @@ describe('能力探测：--agent 是否可用', () => {
     })
     const view = await catalog.list()
     expect(view.supportsAgentFlag).toBe(false)
+    // 真正读到 help 且不含 --agent 才是「未注册扩展」
+    expect(view.probe).toBe('unsupported')
     expect(view.note).toContain('pi-open-agents')
   })
 
@@ -158,6 +169,8 @@ describe('能力探测：--agent 是否可用', () => {
     })
     const view = await catalog.list()
     expect(view.supportsAgentFlag).toBe(false)
+    // 还没定位 pi = 「不知道」，不是「不支持」
+    expect(view.probe).toBe('unknown')
     expect(view.note).toContain('尚未定位 pi')
     expect(capture.calls).toEqual([])
   })
@@ -176,7 +189,7 @@ describe('能力探测：--agent 是否可用', () => {
     expect(capture.calls).toHaveLength(1)
   })
 
-  it('探测抛错时降级为「不支持」，并把原因带回给 UI', async () => {
+  it('探测抛错时降级为 unknown（不是「不支持」），并把原因带回给 UI', async () => {
     const catalog = createAgentCatalog({
       agentDir,
       launch: () => launchSpec,
@@ -184,7 +197,193 @@ describe('能力探测：--agent 是否可用', () => {
     })
     const view = await catalog.list()
     expect(view.supportsAgentFlag).toBe(false)
+    expect(view.probe).toBe('unknown')
     expect(view.note).toContain('spawn ENOENT')
+  })
+
+  it('T3 超时且无输出 → unknown，note 带超时毫秒 + 诊断字段', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const catalog = createAgentCatalog({
+        agentDir,
+        launch: () => richSpec,
+        probeTimeoutMs: 25_000,
+        runCapture: () =>
+          Promise.resolve({
+            code: null,
+            stdout: '',
+            stderr: '',
+            timedOut: true,
+            elapsedMs: 25_001,
+            bytes: 0
+          })
+      })
+      const view = await catalog.list()
+      expect(view.probe).toBe('unknown')
+      expect(view.supportsAgentFlag).toBe(false)
+      expect(view.launchKind).toBe('node-shim')
+      expect(view.elapsedMs).toBe(25_001)
+      expect(view.note).toContain('25000')
+      expect(view.note).toContain('launchKind=node-shim')
+      expect(view.note).toContain('displayPath=C:\\pi\\pi.cmd')
+      expect(view.note).toContain('elapsedMs=25001')
+      expect(view.note).toContain('timedOut=true')
+      // 失败文案不得误导成「没装扩展」
+      expect(view.note).not.toContain('pi-open-agents')
+      expect(warn).toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('自定义 runCapture 用抛错表达超时 → unknown，且带「超时」诊断（catch 兜底分支）', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      // 生产路径靠结构化 `timedOut`（见 T3）；这里守的是注入实现抛 `Error('…超时…')`
+      // 时不能被当成普通 spawn 失败，否则 UI 会丢掉「可能是启动慢」的解释。
+      const catalog = createAgentCatalog({
+        agentDir,
+        launch: () => richSpec,
+        probeTimeoutMs: 25_000,
+        runCapture: () => Promise.reject(new Error('runCapture 超时 25000ms'))
+      })
+      const view = await catalog.list()
+      expect(view.probe).toBe('unknown')
+      expect(view.supportsAgentFlag).toBe(false)
+      expect(view.note).toContain('超时')
+      expect(view.note).toContain('runCapture 超时 25000ms')
+      expect(view.note).toContain('launchKind=node-shim')
+      expect(view.note).not.toContain('pi-open-agents')
+      expect(warn).toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('T8 force 能穿透 unsupported 的 600s 缓存（运行中装上扩展后点「重试」即生效）', async () => {
+    // 先「未装扩展」，再切到「已注册 --agent」：模拟用户在应用运行期间装了 pi-open-agents
+    let helpText = 'Usage: pi [options]\n  --mode <mode>'
+    const calls: string[][] = []
+    const catalog = createAgentCatalog({
+      agentDir,
+      launch: () => launchSpec,
+      runCapture: (_spec, args) => {
+        calls.push(args)
+        return Promise.resolve({ code: 0, stdout: helpText, stderr: '' })
+      }
+    })
+
+    const first = await catalog.list()
+    expect(first.probe).toBe('unsupported')
+    // 默认缓存 600s：普通 list 不该重新 spawn
+    helpText = 'Usage: pi [options]\n  --agent <value>'
+    expect((await catalog.list()).probe).toBe('unsupported')
+    expect(calls).toHaveLength(1)
+
+    // 点「重试」→ force 清缓存并重新探测，立刻拿到 ok
+    const retried = await catalog.list(undefined, { force: true })
+    expect(retried.probe).toBe('ok')
+    expect(retried.supportsAgentFlag).toBe(true)
+    expect(calls).toHaveLength(2)
+  })
+
+  it('T1 探测时把早停 pattern 交给 runCapture（help 命中 --agent 就不等进程退出）', async () => {
+    let stopPattern: RegExp | undefined
+    const catalog = createAgentCatalog({
+      agentDir,
+      launch: () => launchSpec,
+      runCapture: (_spec, _args, _timeout, options) => {
+        stopPattern = options?.stopPattern
+        return Promise.resolve({ code: 0, stdout: '  --agent <value>', stderr: '' })
+      }
+    })
+    await catalog.list()
+    expect(stopPattern).toBeDefined()
+    expect(stopPattern?.test('  --agent <value>')).toBe(true)
+    expect(stopPattern?.test('--agentless-mode')).toBe(false)
+  })
+
+  it('T5 成功结论缓存 600s（默认 probeTtlMs）', async () => {
+    vi.useFakeTimers()
+    try {
+      const capture = fakeCapture('--agent <value>')
+      const catalog = createAgentCatalog({
+        agentDir,
+        launch: () => launchSpec,
+        runCapture: capture.runCapture
+      })
+      await catalog.list()
+      vi.advanceTimersByTime(599_000)
+      await catalog.list()
+      expect(capture.calls).toHaveLength(1)
+      vi.advanceTimersByTime(2_000)
+      await catalog.list()
+      expect(capture.calls).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('T4 失败只缓存 15s（冷却后自动重新探测）', async () => {
+    vi.useFakeTimers()
+    try {
+      const runCapture = vi.fn(() => Promise.reject(new Error('spawn EMFILE')))
+      const catalog = createAgentCatalog({ agentDir, launch: () => launchSpec, runCapture })
+      expect((await catalog.list()).probe).toBe('unknown')
+      await catalog.list()
+      expect(runCapture).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(15_001)
+      await catalog.list()
+      expect(runCapture).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('T6 并发 5 次 list 只 spawn 一次（in-flight 去重）', async () => {
+    let release: ((value: { code: number; stdout: string; stderr: string }) => void) | undefined
+    const runCapture = vi.fn(
+      () =>
+        new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+          release = resolve
+        })
+    )
+    const catalog = createAgentCatalog({ agentDir, launch: () => launchSpec, runCapture })
+    const all = Promise.all([1, 2, 3, 4, 5].map(() => catalog.list()))
+    await Promise.resolve()
+    expect(runCapture).toHaveBeenCalledTimes(1)
+    release?.({ code: 0, stdout: '  --agent <value>', stderr: '' })
+    const views = await all
+    expect(views.map((view) => view.probe)).toEqual(['ok', 'ok', 'ok', 'ok', 'ok'])
+    expect(runCapture).toHaveBeenCalledTimes(1)
+  })
+
+  it('T7 force 绕过缓存，但与进行中的探测合并', async () => {
+    const capture = fakeCapture('--agent <value>')
+    const catalog = createAgentCatalog({
+      agentDir,
+      launch: () => launchSpec,
+      runCapture: capture.runCapture
+    })
+    await catalog.list()
+    await catalog.list(undefined, { force: true })
+    expect(capture.calls).toHaveLength(2)
+
+    // 进行中的探测：force 也复用它，不重复 spawn
+    let release: ((value: { code: number; stdout: string; stderr: string }) => void) | undefined
+    const runCapture = vi.fn(
+      () =>
+        new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+          release = resolve
+        })
+    )
+    const joining = createAgentCatalog({ agentDir, launch: () => launchSpec, runCapture })
+    const first = joining.list(undefined, { force: true })
+    const second = joining.list(undefined, { force: true })
+    await Promise.resolve()
+    expect(runCapture).toHaveBeenCalledTimes(1)
+    release?.({ code: 0, stdout: '  --agent <value>', stderr: '' })
+    await Promise.all([first, second])
   })
 })
 

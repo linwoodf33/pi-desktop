@@ -19,7 +19,11 @@ import { createRouter } from '../../src/main/ipc/handlers'
 import { createArtifactsService } from '../../src/main/services/artifacts'
 import { createAuditLog } from '../../src/main/services/audit-log'
 import { createConfigStore } from '../../src/main/services/config-store'
-import { createAgentCatalog } from '../../src/main/services/agent-catalog'
+import {
+  createAgentCatalog,
+  type AgentCatalog,
+  type AgentListOptions
+} from '../../src/main/services/agent-catalog'
 import { createSkillCatalog } from '../../src/main/services/skill-catalog'
 import { createModelConfigStore } from '../../src/main/services/model-config-store'
 import { createFsBridge, type FsBridge } from '../../src/main/services/fs-bridge'
@@ -66,7 +70,8 @@ function buildRouter(
   timeouts?: Partial<Record<InvokeChannel, number>>,
   fsBridgeOverride?: FsBridge,
   sessionIndexOverride?: SessionIndex,
-  sessionDeleteOverride?: SessionDelete
+  sessionDeleteOverride?: SessionDelete,
+  agentCatalogOverride?: AgentCatalog
 ): IpcRouter {
   const sessionService = stubSessionService(overrides)
   return createRouter(
@@ -89,7 +94,7 @@ function buildRouter(
       // A14：模型管理通道（默认不调用；指向不存在的 agent 目录，避免读写开发者真配置）
       modelConfigStore: createModelConfigStore({ agentDir: 'C:/nonexistent-pi-agent' }),
       // A18：agent 目录（默认不调用；无 pi 启动规格 → supportsAgentFlag=false）
-      agentCatalog: createAgentCatalog({}),
+      agentCatalog: agentCatalogOverride ?? createAgentCatalog({}),
       // A31：技能清单（只读；默认不调用）
       skillCatalog: createSkillCatalog({}),
       artifacts: createArtifactsService({
@@ -789,6 +794,157 @@ ${big}
       expect(readFileSync(target, 'utf8')).toContain('第二页也能改名')
     } finally {
       rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('A43：agents:list 的 force 透传（重试按钮 = force 绕缓存）', () => {
+  /** 记录每次 list 收到的入参，视图固定为 `unsupported`（本组用例只关心透传） */
+  function recordingCatalog(): {
+    catalog: AgentCatalog
+    calls: Array<{ projectRoot: string | undefined; opts: AgentListOptions | undefined }>
+  } {
+    const calls: Array<{
+      projectRoot: string | undefined
+      opts: AgentListOptions | undefined
+    }> = []
+    const catalog: AgentCatalog = {
+      list: (projectRoot, opts) => {
+        calls.push({ projectRoot, opts })
+        return Promise.resolve({ agents: [], supportsAgentFlag: false, probe: 'unsupported' })
+      },
+      has: () => false
+    }
+    return { catalog, calls }
+  }
+
+  it('force: true → 透传 { force: true }；缺省/false → 传空对象（不误触发重探）', async () => {
+    const { catalog, calls } = recordingCatalog()
+    const router = buildRouter({}, undefined, undefined, undefined, undefined, catalog)
+
+    await router.dispatch(IPC_INVOKE_CHANNELS.agentsList, { cwd: 'C:/work' })
+    await router.dispatch(IPC_INVOKE_CHANNELS.agentsList, { cwd: 'C:/work', force: true })
+    await router.dispatch(IPC_INVOKE_CHANNELS.agentsList, { cwd: 'C:/work', force: false })
+
+    expect(calls).toEqual([
+      { projectRoot: 'C:/work', opts: {} },
+      { projectRoot: 'C:/work', opts: { force: true } },
+      { projectRoot: 'C:/work', opts: {} }
+    ])
+  })
+
+  it('响应里的 probe 原样回传（unsupported），供 renderer 决定是否给重试入口', async () => {
+    const { catalog } = recordingCatalog()
+    const router = buildRouter({}, undefined, undefined, undefined, undefined, catalog)
+    const result = await router.dispatch(IPC_INVOKE_CHANNELS.agentsList, { force: true })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.data).toMatchObject({ probe: 'unsupported', supportsAgentFlag: false })
+  })
+})
+
+describe('A18/A43：--agent 探测未定（unknown）时的拒绝文案', () => {
+  /** 探测超时 → `probe: 'unknown'`（**不是**「未装扩展」） */
+  function timedOutCatalog(): AgentCatalog {
+    return createAgentCatalog({
+      agentDir: 'C:/nonexistent-pi-agent',
+      launch: () => ({
+        command: 'C:/node/node.exe',
+        prefixArgs: [],
+        displayPath: 'C:/pi/pi.cmd',
+        launchKind: 'node-shim'
+      }),
+      probeTimeoutMs: 25_000,
+      runCapture: () =>
+        Promise.resolve({
+          code: null,
+          stdout: '',
+          stderr: '',
+          timedOut: true,
+          elapsedMs: 25_001,
+          bytes: 0
+        })
+    })
+  }
+
+  /** 真读到了 help 但没有 `--agent` → `probe: 'unsupported'` */
+  function unsupportedCatalog(): AgentCatalog {
+    return createAgentCatalog({
+      agentDir: 'C:/nonexistent-pi-agent',
+      launch: () => ({ command: 'pi', prefixArgs: [] }),
+      runCapture: () =>
+        Promise.resolve({
+          code: 0,
+          // \n 是转义换行（help 多行输出），不要写成真实换行
+          stdout: 'Usage: pi [options]\n  --mode <mode>',
+          stderr: ''
+        })
+    })
+  }
+
+  it('unknown（超时）→ 「无法确认」+ 诊断，且绝不说「需要安装 pi-open-agents」', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const create = vi.fn(() => Promise.resolve({ sessionKey: 's1', sessionId: 'pi-1' }))
+      const router = buildRouter(
+        { create },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        timedOutCatalog()
+      )
+      const result = await router.dispatch(IPC_INVOKE_CHANNELS.sessionCreate, {
+        cwd: 'C:/work',
+        agent: 'architect'
+      })
+
+      expect(result.ok).toBe(false)
+      if (result.ok) return
+      expect(result.error.code).toBe('VALIDATION')
+      expect(result.error.message).toContain('无法确认')
+      // 用户被误导的那句必须消失：超时 ≠ 没装扩展
+      expect(result.error.message).not.toContain('pi-open-agents')
+      // 已有诊断要带上，方便报障
+      expect(result.error.message).toContain('launchKind=node-shim')
+      expect(result.error.message).toContain('elapsedMs=25001')
+      // 拒绝语义不变：unknown 下也不启动会话（否则 pi 会 Unknown option 起不来）
+      expect(create).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('unsupported → 保留原文案（明确指向 pi-open-agents）', async () => {
+    const router = buildRouter({}, undefined, undefined, undefined, undefined, unsupportedCatalog())
+    const result = await router.dispatch(IPC_INVOKE_CHANNELS.sessionCreate, {
+      cwd: 'C:/work',
+      agent: 'architect'
+    })
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error.code).toBe('VALIDATION')
+    expect(result.error.message).toContain('pi-open-agents')
+    expect(result.error.message).not.toContain('无法确认')
+  })
+
+  it('session:switchAgent 走同一套文案：unknown 不误报扩展缺失', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const router = buildRouter({}, undefined, undefined, undefined, undefined, timedOutCatalog())
+      const result = await router.dispatch(IPC_INVOKE_CHANNELS.sessionSwitchAgent, {
+        sessionKey: 's1',
+        agent: 'scout'
+      })
+
+      expect(result.ok).toBe(false)
+      if (result.ok) return
+      expect(result.error.code).toBe('VALIDATION')
+      expect(result.error.message).toContain('无法确认')
+      expect(result.error.message).not.toContain('pi-open-agents')
+    } finally {
+      warn.mockRestore()
     }
   })
 })

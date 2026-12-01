@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { posix, win32 } from 'node:path'
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 
 import type { PiSelfCheckStatus, PiSelfCheckStep } from '../../shared/contracts/types'
 import { IpcFailure } from '../../shared/contracts/result'
@@ -33,6 +33,28 @@ export interface CaptureResult {
   code: number | null
   stdout: string
   stderr: string
+  /** spawn → resolve 的耗时（诊断用；只有 `defaultRunCapture` 会填） */
+  elapsedMs?: number
+  /** 超时被强制结束（输出可能不完整，`code` 为 null）；这是结论而不是异常 */
+  timedOut?: boolean
+  /** 已捕获的 stdout + stderr 字节数 */
+  bytes?: number
+}
+
+/**
+ * `defaultRunCapture` 的可注入项（测试用）与运行选项。
+ *
+ * `stopPattern`：累积输出一旦匹配就立即 resolve（`pi --help` 里看到 `--agent`
+ * 就不必等全部扩展加载完）。默认不设 —— `--version` / RPC 探测语义不变。
+ */
+export interface RunCaptureOptions {
+  stopPattern?: RegExp
+  spawn?: typeof spawn
+  killTree?: (child: ChildProcess) => void
+  now?: () => number
+  platform?: NodeJS.Platform
+  /** `exit` 之后等 `close` 的宽限（默认 250ms；过了就用已收输出收尾） */
+  exitGraceMs?: number
 }
 
 export interface PiLocatorDeps {
@@ -383,6 +405,11 @@ export function createPiLocator(deps: PiLocatorDeps = {}): PiLocator {
       let version: string | undefined
       try {
         const result = await runCapture(spec, ['--version'], captureTimeoutMs)
+        if (result.timedOut === true) {
+          recordStep('version', '版本检查', 'failed', `--version 超时 ${captureTimeoutMs}ms`)
+          recordStep('rpc', 'RPC 连通性', 'skipped')
+          return fail('failed', `pi --version 超时 ${captureTimeoutMs}ms：pi 启动过慢或被占用`)
+        }
         version = parseVersion(result.stdout) ?? parseVersion(result.stderr)
         if (result.code !== 0 || !version) {
           recordStep(
@@ -452,47 +479,145 @@ export function createPiLocator(deps: PiLocatorDeps = {}): PiLocator {
  * 默认实现：捕获执行 + RPC 探测
  * ------------------------------------------------------------------ */
 
+/**
+ * 杀掉整个进程树。
+ *
+ * 只 `child.kill()` 不够：`pi-launcher.js` 里扩展可能再拉起 detached 的 LSP/MCP，
+ * 那些孙进程不在 child 的句柄里，超时后会变成孤儿继续占 CPU/端口。
+ */
+function defaultKillTree(
+  child: ChildProcess,
+  platform: NodeJS.Platform,
+  spawnImpl: typeof spawn
+): void {
+  try {
+    child.kill('SIGKILL')
+  } catch {
+    // 进程可能已经退出
+  }
+  const pid = child.pid
+  if (pid === undefined) return
+  if (platform === 'win32') {
+    // Windows 没有进程组：taskkill /T 递归整棵树；参数数组 + shell:false，无注入面
+    try {
+      const killer = spawnImpl('taskkill', ['/pid', String(pid), '/T', '/F'], {
+        shell: false,
+        windowsHide: true,
+        stdio: 'ignore'
+      })
+      killer.on('error', () => {})
+    } catch {
+      // taskkill 不可用（受限系统）时静默：父进程已经杀掉
+    }
+    return
+  }
+  // POSIX：spawn 时 detached 让子进程自成进程组，负 pid 才是「这一组」
+  try {
+    process.kill(-pid, 'SIGKILL')
+  } catch {
+    // ESRCH：已经没了
+  }
+}
+
+/**
+ * 捕获执行（§3.3 自检 / A18 能力探测共用）。
+ *
+ * 三条收尾路径，优先级从高到低：
+ * 1. **早停**：`stopPattern` 命中即 resolve（不等扩展加载完/进程退出），随后收拾进程树；
+ * 2. **exit 优先**：收到 `exit` 后最多再等 `exitGraceMs`，管道被孙进程持有时不至于白等；
+ * 3. **close 兜底**：stdio 全部关闭后的最终退出码。
+ * 超时是**结论**（`timedOut: true`）而不是异常：调用方据此区分「能力未知」与「不支持」。
+ */
 export function defaultRunCapture(
   spec: PiLaunchSpec,
   args: string[],
-  timeoutMs: number
+  timeoutMs: number,
+  options: RunCaptureOptions = {}
 ): Promise<CaptureResult> {
+  const spawnImpl = options.spawn ?? spawn
+  const platform = options.platform ?? process.platform
+  const now = options.now ?? ((): number => Date.now())
+  const exitGraceMs = options.exitGraceMs ?? 250
+  const startedAt = now()
+  const killTree =
+    options.killTree ?? ((child: ChildProcess) => defaultKillTree(child, platform, spawnImpl))
+
   return new Promise((resolve, reject) => {
     const prefix = spec.prefixArgs ?? []
     const argv = spec.commandLine ? [...prefix, spec.commandLine(args)] : [...prefix, ...args]
-    const child = spawn(spec.command, argv, {
+    const child = spawnImpl(spec.command, argv, {
       shell: false,
       windowsHide: true,
+      // POSIX 上自成进程组：超时才能连同孙进程一起杀掉（负 pid）
+      ...(platform === 'win32' ? {} : { detached: true }),
       ...(spec.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       stdio: ['ignore', 'pipe', 'pipe']
     })
 
     let stdout = ''
     let stderr = ''
+    let bytes = 0
     const limit = 64 * 1024
+    let settled = false
+    // 用持有对象而不是 `let timer`：finish() 在定时器创建之前就要引用它
+    const timers: { timeout?: NodeJS.Timeout; exit?: NodeJS.Timeout } = {}
+
+    const finish = (
+      result: Pick<CaptureResult, 'code' | 'stdout' | 'stderr' | 'timedOut'>
+    ): void => {
+      if (settled) return
+      settled = true
+      if (timers.timeout !== undefined) clearTimeout(timers.timeout)
+      if (timers.exit !== undefined) clearTimeout(timers.exit)
+      resolve({ ...result, elapsedMs: now() - startedAt, bytes })
+    }
+
+    /** 结束等待并收拾进程树（早停 / 超时共用） */
+    const finishAndKill = (
+      result: Pick<CaptureResult, 'code' | 'stdout' | 'stderr' | 'timedOut'>
+    ): void => {
+      finish(result)
+      killTree(child)
+    }
 
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
-    child.stdout.on('data', (chunk: string) => {
-      if (stdout.length < limit) stdout += chunk
-    })
-    child.stderr.on('data', (chunk: string) => {
-      if (stderr.length < limit) stderr += chunk
-    })
+    const onChunk = (chunk: string, stream: 'stdout' | 'stderr'): void => {
+      bytes += Buffer.byteLength(chunk, 'utf8')
+      if (stream === 'stdout') {
+        if (stdout.length < limit) stdout += chunk
+      } else if (stderr.length < limit) stderr += chunk
+      if (settled || options.stopPattern === undefined) return
+      if (options.stopPattern.test(`${stdout}\n${stderr}`)) {
+        // 早停：目标 flag 已经出现在输出里，扩展继续加载也不影响结论
+        finishAndKill({ code: null, stdout, stderr, timedOut: false })
+      }
+    }
+    child.stdout.on('data', (chunk: string) => onChunk(chunk, 'stdout'))
+    child.stderr.on('data', (chunk: string) => onChunk(chunk, 'stderr'))
 
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL')
-      reject(new Error(`超时 ${timeoutMs}ms`))
+    timers.timeout = setTimeout(() => {
+      finishAndKill({ code: null, stdout, stderr, timedOut: true })
     }, timeoutMs)
-    timer.unref?.()
+    timers.timeout.unref?.()
 
     child.once('error', (error: Error) => {
-      clearTimeout(timer)
+      if (settled) return
+      settled = true
+      if (timers.timeout !== undefined) clearTimeout(timers.timeout)
+      if (timers.exit !== undefined) clearTimeout(timers.exit)
       reject(error)
     })
+    child.once('exit', (code) => {
+      if (settled || timers.exit !== undefined) return
+      // exit 先到：管道可能仍被孙进程持有，等 close 会白等 —— 给一小段宽限
+      timers.exit = setTimeout(() => {
+        finish({ code, stdout, stderr, timedOut: false })
+      }, exitGraceMs)
+      timers.exit.unref?.()
+    })
     child.once('close', (code) => {
-      clearTimeout(timer)
-      resolve({ code, stdout, stderr })
+      finish({ code: code ?? null, stdout, stderr, timedOut: false })
     })
   })
 }

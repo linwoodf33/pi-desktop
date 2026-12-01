@@ -8,6 +8,7 @@ import {
 } from '../../../shared/contracts/types'
 import type { AgentCatalogView } from '../../../shared/contracts/agents'
 import { createTask, loadModels } from '../../lib/actions'
+import { describeAgentProbeFailure, shouldOfferAgentProbeRetry } from '../../lib/agent-probe'
 import { buildAgentTree } from '../../lib/agent-tree'
 import { getApi } from '../../lib/client'
 import { shortenPath } from '../../lib/format'
@@ -54,6 +55,9 @@ export function NewTaskDialog({
   const [toolMode, setToolMode] = useState<SessionToolMode>('full')
   /** A18：可用 agent（`null` = 还没探测完；`supportsAgentFlag=false` 时不显示选择器） */
   const [agentCatalog, setAgentCatalog] = useState<AgentCatalogView | undefined>(undefined)
+  const [agentLoading, setAgentLoading] = useState(false)
+  /** 本弹层里点过「重试」：force 探测可能拿到同一结论，文案要体现「已重试」 */
+  const [agentRetried, setAgentRetried] = useState(false)
   const [agent, setAgent] = useState('')
 
   // A29 / A40：按目录把专家组织成树（与 Composer 的运行中切换共用 `lib/agent-tree.ts`）
@@ -71,8 +75,7 @@ export function NewTaskDialog({
     agentCatalog === undefined
       ? '正在检测可用的专家…'
       : !agentSupported
-        ? (agentCatalog.note ??
-          '当前 pi 未注册 --agent（安装 pi-open-agents 扩展后才能选择/切换专家）')
+        ? describeAgentProbeFailure(agentCatalog, { retried: agentRetried })
         : agentCount === 0
           ? '未发现可用的专家（mode: primary/all）：放到 ~/.pi/agent/agents/ 或项目 .pi/agents/'
           : '只列可作会话身份的专家（与 TUI /agent 一致）；会话将以它的 system prompt / 模型 / 工具运行'
@@ -99,6 +102,28 @@ export function NewTaskDialog({
       live = false
     }
   }, [cwd, piState])
+
+  /**
+   * 探测失败（`unknown` 超时 / `unsupported` 未装扩展）时让用户主动重试：
+   * `force` 绕过主进程缓存（unsupported 默认缓存 600s，装上扩展后不该等 10 分钟）。
+   */
+  const retryAgents = async (): Promise<void> => {
+    const api = getApi()
+    if (api === undefined || agentLoading) return
+    setAgentLoading(true)
+    try {
+      const result = await api.agents.list({
+        ...(cwd.trim().length === 0 ? {} : { cwd: cwd.trim() }),
+        force: true
+      })
+      if (result.ok) setAgentCatalog(result.data)
+    } finally {
+      // 探测完成后才标记「已重试」：即便返回的仍是同一失败结论也要让用户看到反馈，
+      // 但不要在还在探测时就先说「已重试」（按钮此时是「重试中…」）。
+      setAgentRetried(true)
+      setAgentLoading(false)
+    }
+  }
 
   const pick = async (): Promise<void> => {
     // 已选任务 → 从该任务的工作区开始；否则交给主进程默认（用户主目录，不是进程启动目录）
@@ -274,6 +299,19 @@ export function NewTaskDialog({
             <span className="field__hint" data-testid="new-task-agent-hint">
               {agentHint}
             </span>
+            {shouldOfferAgentProbeRetry(agentCatalog) ? (
+              <button
+                type="button"
+                className="btn btn--small"
+                data-testid="new-task-agent-retry"
+                disabled={agentLoading}
+                onClick={() => {
+                  void retryAgents()
+                }}
+              >
+                {agentLoading ? '重试中…' : '重试检测'}
+              </button>
+            ) : null}
           </label>
 
           <label className="field">
