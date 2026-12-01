@@ -15,6 +15,7 @@ import { MCP_EXPOSURE_VALUES, buildMcpEntry, maskMcpValue } from '../../shared/c
 import type {
   McpCatalogView,
   McpRemoveInput,
+  McpRuntimeView,
   McpServerView,
   McpSetEnabledInput,
   McpTransportView,
@@ -460,6 +461,65 @@ export function createMcpConfigStore(options: McpConfigStoreOptions = {}): McpCo
     return raw
   }
 
+  /**
+   * 会话内 MCP 到底由谁提供（A43 补丁）。
+   *
+   * 只读 `settings.json`，做两条**保守**判定：
+   * 1. `extensions` 里出现 `-builtin:mcp` → 内置 MCP 被显式关闭（权威信号）；
+   * 2. `packages` 里出现注册 `/mcp` 的适配器（目前按名字认 `mcp-adapter`）→ 会话内被扩展
+   *    接管（启发式：pi 无法告诉我们某个包注册了哪些命令，只能按名字认）。
+   *
+   * 判定不出来的情况一律 `unknown` 并给出 error —— 与其猜，不如说不知道。
+   * 项目级 `.pi/settings.json` 也能覆盖，这里只看用户级（v1 范围，见 §7 约束 20）。
+   */
+  function detectRuntime(): McpRuntimeView {
+    const settingsPath = join(agentDir, 'settings.json')
+    if (!existsSync(settingsPath)) return { builtin: 'on', owners: [] }
+    let text: string
+    try {
+      text = readFileSync(settingsPath, 'utf8')
+    } catch (error) {
+      return {
+        builtin: 'unknown',
+        owners: [],
+        error: errText('无法读取 settings.json', error)
+      }
+    }
+    if (text.trim() === '') return { builtin: 'on', owners: [] }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(text)
+    } catch (error) {
+      return {
+        builtin: 'unknown',
+        owners: [],
+        error: errText('settings.json 不是合法 JSON，无法判断内置 MCP 是否启用', error)
+      }
+    }
+    if (!isObject(parsed)) {
+      return {
+        builtin: 'unknown',
+        owners: [],
+        error: `settings.json 顶层不是 JSON 对象（实际是${typeName(parsed)}），无法判断内置 MCP 是否启用`
+      }
+    }
+
+    const listOf = (key: string): string[] => {
+      const value = parsed[key]
+      if (!Array.isArray(value)) return []
+      return value.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+    }
+
+    const disabledBy = listOf('extensions').filter((entry) => entry.trim() === '-builtin:mcp')
+    if (disabledBy.length > 0) return { builtin: 'off', owners: disabledBy }
+
+    // 启发式：pi-mcp-adapter 这类包会自己注册 `/mcp`，pi 便不再读 mcp.json
+    const replacers = listOf('packages').filter((entry) => /mcp[-_]?adapter/i.test(entry))
+    if (replacers.length > 0) return { builtin: 'replaced', owners: replacers }
+
+    return { builtin: 'on', owners: [] }
+  }
+
   /** 写前读取：坏 JSON / 坏结构一律拒改，文件字节保持不变 */
   function loadForWrite(path: string, label: string): LoadedFile {
     if (!existsSync(path)) return { path, exists: false, text: undefined, config: {} }
@@ -762,6 +822,7 @@ export function createMcpConfigStore(options: McpConfigStoreOptions = {}): McpCo
       globalPath,
       globalExists: globalState.exists,
       piAvailable,
+      runtime: detectRuntime(),
       servers,
       warnings
     }

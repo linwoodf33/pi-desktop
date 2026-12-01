@@ -557,3 +557,64 @@ describe('字段语义与纯函数一致性', () => {
     expect(existsSync(join(workspace, '.pi', 'mcp-auth.json'))).toBe(false)
   })
 })
+
+/**
+ * A43 补丁：会话内 MCP 由谁提供（`view.runtime`）。
+ *
+ * 这段判定直接决定用户会不会被「配了但不生效」坑到，所以四种结论都钉死：
+ * 没有 settings.json / 正常配置 → on；`-builtin:mcp` → off（权威信号）；
+ * 装了注册 `/mcp` 的适配器 → replaced（按名字认的启发式）；坏 JSON → unknown。
+ */
+describe('A43 运行时可用性：会话内 MCP 由谁提供', () => {
+  function writeSettings(value: unknown): void {
+    mkdirSync(agentDir, { recursive: true })
+    writeFileSync(join(agentDir, 'settings.json'), `${JSON.stringify(value, null, 2)}\n`, 'utf8')
+  }
+
+  it('S21 没有 settings.json：视为内置 MCP 在用', () => {
+    const view = store().read()
+    expect(view.runtime).toEqual({ builtin: 'on', owners: [] })
+  })
+
+  it('S22 settings.json 里没有相关键：仍是 on', () => {
+    writeSettings({ defaultModel: 'x', packages: ['npm:pi-web-access'] })
+    expect(store().read().runtime).toEqual({ builtin: 'on', owners: [] })
+  })
+
+  it('S23 extensions 含 -builtin:mcp：判定为关闭，并回传该条目原文', () => {
+    writeSettings({ extensions: ['-builtin:mcp'], packages: ['npm:pi-mcp-adapter'] })
+    const runtime = store().read().runtime
+    // 关闭是权威信号，优先于「被扩展接管」的推断
+    expect(runtime.builtin).toBe('off')
+    expect(runtime.owners).toEqual(['-builtin:mcp'])
+  })
+
+  it('S24 packages 含 mcp-adapter：判定为被扩展接管', () => {
+    writeSettings({ packages: ['npm:pi-web-access', 'npm:pi-mcp-adapter'] })
+    const runtime = store().read().runtime
+    expect(runtime.builtin).toBe('replaced')
+    expect(runtime.owners).toEqual(['npm:pi-mcp-adapter'])
+  })
+
+  it('S25 settings.json 是坏 JSON / 顶层不是对象：unknown + 可读 error，且不影响其它字段', () => {
+    writeGlobal({ mcpServers: { svc: { command: 'npx' } } })
+    mkdirSync(agentDir, { recursive: true })
+    writeFileSync(join(agentDir, 'settings.json'), '{ "packages": [', 'utf8')
+
+    const broken = store().read()
+    expect(broken.runtime.builtin).toBe('unknown')
+    expect(broken.runtime.error).toMatch(/JSON/)
+    // 读不到 settings 不该拖累 mcp.json 的合并视图
+    expect(broken.servers.map((server) => server.name)).toEqual(['svc'])
+
+    writeFileSync(join(agentDir, 'settings.json'), '[]', 'utf8')
+    const notObject = store().read()
+    expect(notObject.runtime.builtin).toBe('unknown')
+    expect(notObject.runtime.error).toMatch(/顶层/)
+  })
+
+  it('S26 extensions/packages 里的非字符串条目被忽略，不炸', () => {
+    writeSettings({ extensions: [null, 42, '-builtin:mcp'], packages: [null] })
+    expect(store().read().runtime).toEqual({ builtin: 'off', owners: ['-builtin:mcp'] })
+  })
+})

@@ -2776,3 +2776,25 @@ kbd {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* 连接器：会话内 MCP 可用性提示（A43 补丁） */
+.connectors__runtime {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-dim);
+}
+
+.connectors__runtime--warn {
+  border-color: var(--border);
+  border-left-color: var(--error);
+}
+
+.connectors__runtime code {
+  color: var(--text);
+}

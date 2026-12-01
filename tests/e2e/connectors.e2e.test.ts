@@ -49,7 +49,13 @@ interface LaunchedApp {
 /** 起一个完全隔离的实例；`mcp` 为 undefined 时连 `mcp.json` 都不预置 */
 async function launchApp(
   tag: string,
-  options: { mcp?: unknown; mode?: 'ok' | 'fail' | 'noop'; rawMcp?: string } = {}
+  options: {
+    mcp?: unknown
+    mode?: 'ok' | 'fail' | 'noop'
+    rawMcp?: string
+    /** 预置 settings.json（A43 补丁：用来构造「内置 MCP 被关 / 被扩展接管」的场景） */
+    settings?: unknown
+  } = {}
 ): Promise<LaunchedApp> {
   const tempRoot = await mkdtemp(join(tmpdir(), `pi-desktop-e2e-connectors-${tag}-`))
   const agentDir = join(tempRoot, 'agent')
@@ -58,6 +64,15 @@ async function launchApp(
 
   await mkdir(agentDir, { recursive: true })
   await mkdir(sessionDir, { recursive: true })
+
+  if (options.settings !== undefined) {
+    await writeFile(
+      join(agentDir, 'settings.json'),
+      `${JSON.stringify(options.settings, null, 2)}
+`,
+      'utf8'
+    )
+  }
 
   if (options.rawMcp !== undefined) {
     await writeFile(mcpFile, options.rawMcp, 'utf8')
@@ -366,5 +381,37 @@ describe('A43 连接器面板 —— 坏 JSON 降级', () => {
 
     // 拒改的判据是「文件一个字节都没动」：覆盖一个坏文件比报错更糟
     expect(await readFile(mcpFile, 'utf8')).toBe(before)
+  }, 120_000)
+})
+
+describe('A43 连接器面板 —— 会话内 MCP 不可用提示', () => {
+  let launched: LaunchedApp
+
+  beforeAll(async () => {
+    // 用户真实踩过的形态：settings.json 关掉内置 MCP（此时 mcp.json 只在命令行生效）
+    launched = await launchApp('runtime-off', {
+      settings: { extensions: ['-builtin:mcp'], packages: ['npm:pi-mcp-adapter'] }
+    })
+  }, 180_000)
+
+  afterAll(async () => {
+    await launched?.app.close().catch(() => {})
+    if (launched !== undefined) {
+      await rm(launched.tempRoot, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+
+  it('E9 内置 MCP 被关时，列表上方给出「会话内不生效」+ 可操作提示', async () => {
+    const { page } = launched
+    await page.click('[data-testid="open-connectors"]')
+    await page.waitForSelector('[data-testid="connectors-panel"]', { timeout: 20_000 })
+
+    const warning = page.locator('[data-testid="connectors-runtime-warning"]')
+    await expect.poll(async () => warning.count(), { timeout: 20_000 }).toBe(1)
+    const text = (await warning.textContent()) ?? ''
+    // 结论、来源、可操作下一步三者都要在，否则用户只知道坏了不知道该干什么
+    expect(text).toContain('内置 MCP 已关闭')
+    expect(text).toContain('-builtin:mcp')
+    expect(text).toContain('pi mcp')
   }, 120_000)
 })

@@ -304,6 +304,7 @@ export function ConnectorsPanel({ cwd, target, onClose }: ConnectorsPanelProps):
               没有当前任务：只能管理全局配置（项目级需要工作区）。
             </p>
           )}
+          <RuntimeBanner runtime={view?.runtime} />
 
           {error === undefined ? null : (
             <p className="field__error" role="alert" data-testid="connectors-error">
@@ -426,6 +427,59 @@ export function ConnectorsPanel({ cwd, target, onClose }: ConnectorsPanelProps):
         </div>
       </section>
     </div>
+  )
+}
+
+/**
+ * 「当前 MCP 在会话里能不能用」的提示（A43 补丁）。
+ *
+ * 为什么必须有这一段：`mcp.json` 只是配置，真正加载它的是 pi 的内置 MCP。一旦它被
+ * `-builtin:mcp` 关掉或被扩展（如 `pi-mcp-adapter`）接管，面板里增删改都「成功」，
+ * 但会话里就是不生效 —— 用户只会以为功能坏了。这里把结论提前说清，并给出可操作的下一步。
+ */
+function RuntimeBanner({
+  runtime
+}: {
+  runtime: McpCatalogView['runtime'] | undefined
+}): React.JSX.Element | null {
+  if (runtime === undefined || runtime.builtin === 'on') return null
+  const owners = runtime.owners.length === 0 ? '（未记录来源）' : runtime.owners.join('、')
+
+  if (runtime.builtin === 'off') {
+    return (
+      <p
+        className="connectors__runtime connectors__runtime--warn"
+        role="status"
+        data-testid="connectors-runtime-warning"
+      >
+        <b>内置 MCP 已关闭</b>（settings.json 的 <code>extensions</code> 里有 <code>{owners}</code>
+        ）：会话里不会加载这里的任何服务器，配置只对 <code>pi mcp</code>{' '}
+        命令行生效。「测试连接」仍走内置实现，所以结果仅供参考。要恢复，请从 settings.json
+        移除该条目并重启会话。
+      </p>
+    )
+  }
+
+  if (runtime.builtin === 'replaced') {
+    return (
+      <p
+        className="connectors__runtime connectors__runtime--warn"
+        role="status"
+        data-testid="connectors-runtime-warning"
+      >
+        <b>会话内的 MCP 由扩展接管</b>（<code>{owners}</code>）：该扩展自己注册了 <code>/mcp</code>
+        ，pi 不再读 <code>mcp.json</code>。这里改的配置只在 <code>pi mcp</code>{' '}
+        命令行生效；会话内的服务器请用扩展的 <code>/mcp</code> 管理。
+      </p>
+    )
+  }
+
+  return (
+    <p className="connectors__runtime" role="status" data-testid="connectors-runtime-unknown">
+      读不到 pi 的 settings.json，无法判断会话内 MCP 是否由内置实现提供
+      {runtime.error === undefined ? '' : `（${runtime.error}）`}。若配了服务器却不见生效， 请先在
+      pi 侧确认 MCP 是否被扩展接管。
+    </p>
   )
 }
 

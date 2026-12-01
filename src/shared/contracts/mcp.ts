@@ -278,6 +278,33 @@ export const mcpServerViewSchema = z
   })
   .strict()
 
+/**
+ * 会话内 MCP 由谁提供（A43 补丁）。
+ *
+ * 为什么要单独建模：`mcp.json` 只是**配置**，真正让它在会话里生效的是 pi 的内置 MCP
+ * 支持。它有两种被顶掉的方式（docs/mcp.md）：
+ * - `settings.json` 的 `extensions` 里出现 `-builtin:mcp` → 内置 MCP 直接关闭；
+ * - 装了注册 `/mcp` 的扩展（如 `pi-mcp-adapter`）→ 会话内由该扩展接管。
+ * 两种情况下面板照常能改 `mcp.json`，但改动**不会在会话里生效**，用户只会觉得
+ * 「配了没用」。所以把结论显式带给 UI，而不是让用户自己猜。
+ *
+ * 判定是**只读**的、基于配置文本的；`unknown` = settings.json 读不到/坏 JSON，
+ * 此时不假装知道（UI 只给一句「无法判断」）。
+ */
+export const MCP_BUILTIN_STATES = ['on', 'off', 'replaced', 'unknown'] as const
+export const mcpBuiltinStateSchema = z.enum(MCP_BUILTIN_STATES)
+
+export const mcpRuntimeViewSchema = z
+  .object({
+    /** on = 内置 MCP 在用；off = 被 `-builtin:mcp` 关掉；replaced = 扩展接管；unknown = 判断不了 */
+    builtin: mcpBuiltinStateSchema,
+    /** 作出该判断的配置条目原文（`-builtin:mcp` / `npm:pi-mcp-adapter` 等），用于提示文案 */
+    owners: z.array(z.string()),
+    /** 读 settings.json 失败时的可读说明（不影响其它字段） */
+    error: z.string().optional()
+  })
+  .strict()
+
 /** 出参：mcp:list 的完整目录视图（两份文件合并后的只读快照） */
 export const mcpCatalogViewSchema = z
   .object({
@@ -292,6 +319,8 @@ export const mcpCatalogViewSchema = z
     projectError: z.string().optional(),
     /** pi 可执行文件是否已定位（false 时禁用「测试连接」） */
     piAvailable: z.boolean(),
+    /** 会话内 MCP 由谁提供（内置 / 被关 / 被扩展接管 / 判断不了） */
+    runtime: mcpRuntimeViewSchema,
     servers: z.array(mcpServerViewSchema),
     warnings: z.array(z.string())
   })
@@ -347,6 +376,8 @@ export type StdioView = z.infer<typeof mcpStdioViewSchema>
 export type HttpView = z.infer<typeof mcpHttpViewSchema>
 export type McpTransportView = z.infer<typeof mcpTransportViewSchema>
 export type McpServerView = z.infer<typeof mcpServerViewSchema>
+export type McpBuiltinState = (typeof MCP_BUILTIN_STATES)[number]
+export type McpRuntimeView = z.infer<typeof mcpRuntimeViewSchema>
 export type McpCatalogView = z.infer<typeof mcpCatalogViewSchema>
 export type McpWriteResult = z.infer<typeof mcpWriteResultSchema>
 export type McpProbeServer = z.infer<typeof mcpProbeServerSchema>
