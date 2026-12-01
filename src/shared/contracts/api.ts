@@ -16,6 +16,15 @@ import type {
   SkillInstallResult
 } from './skills'
 import type {
+  McpCatalogView,
+  McpProbeInput,
+  McpProbeResult,
+  McpRemoveInput,
+  McpSetEnabledInput,
+  McpUpsertInput,
+  McpWriteResult
+} from './mcp'
+import type {
   ModelEntryInput,
   ModelConfigView,
   ModelConfigWriteResult,
@@ -217,6 +226,31 @@ export interface PiInvokeApi {
     install(input: PkgInstallInput): Promise<Result<PkgInstallResult>>
     /** A37：取消进行中的安装（幂等：没有任务也返回 `ok: true`） */
     installCancel(): Promise<Result<{ ok: true }>>
+  }
+  /**
+   * 连接器（MCP 服务器）管理（A43）。
+   *
+   * 入参**不带** path / agentDir / projectRoot：写哪个文件只由 `scope` 决定
+   * （`global` = `<agentDir>/mcp.json`，`project` = 当前任务工作区的 `.pi/mcp.json`），
+   * 工作区根由主进程从 `sessionKey` / `sessionFile` 推导，renderer 无法指定路径。
+   * env / headers 明文只进不出：读只回键名与掩码提示，写只提交改过的键。
+   */
+  mcp: {
+    /** A43：两份 mcp.json 合并后的只读视图（密钥只有 hint；`piAvailable` 为 false 时禁用探测） */
+    list(input?: McpProbeInput): Promise<Result<McpCatalogView>>
+    /** A43：新增 / 修改一个服务器（`mode` 决定同名校验口径） */
+    upsert(input: McpUpsertInput): Promise<Result<McpWriteResult>>
+    /** A43：删除一个服务器（幂等：不存在返回 `changed: false`） */
+    remove(input: McpRemoveInput): Promise<Result<McpWriteResult>>
+    /** A43：启停一个服务器 */
+    setEnabled(input: McpSetEnabledInput): Promise<Result<McpWriteResult>>
+    /**
+     * A43：探测连接（`pi mcp list --json`，只读）。
+     *
+     * 超时也是**探测结论**（`timedOut: true`），不是 IPC 失败；
+     * 只有 pi 未定位才返回 `PI_NOT_FOUND`。
+     */
+    probe(input: McpProbeInput): Promise<Result<McpProbeResult>>
   }
   agents: {
     /**

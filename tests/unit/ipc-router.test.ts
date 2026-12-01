@@ -12,7 +12,7 @@ import { unlink } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { IpcRouter } from '../../src/main/ipc/router'
 import { createRouter } from '../../src/main/ipc/handlers'
@@ -26,6 +26,7 @@ import {
 } from '../../src/main/services/agent-catalog'
 import { createSkillCatalog } from '../../src/main/services/skill-catalog'
 import { createModelConfigStore } from '../../src/main/services/model-config-store'
+import { createMcpConfigStore, type McpConfigStore } from '../../src/main/services/mcp-config-store'
 import { createFsBridge, type FsBridge } from '../../src/main/services/fs-bridge'
 import { createPiLocator } from '../../src/main/services/pi-locator'
 import { createSessionHistory } from '../../src/main/services/session-history'
@@ -34,6 +35,7 @@ import { createSessionIndex, type SessionIndex } from '../../src/main/services/s
 import type { SessionService } from '../../src/main/services/session-service'
 import { realpathNative } from '../../src/main/services/realpath-native'
 import { createWorkspaceResolver } from '../../src/main/services/workspace-resolver'
+import type { PiLaunchSpec } from '../../src/main/transport/types'
 import { IPC_INVOKE_CHANNELS, type InvokeChannel } from '../../src/shared/ipc-channels'
 import { IpcFailure } from '../../src/shared/contracts/result'
 
@@ -71,7 +73,12 @@ function buildRouter(
   fsBridgeOverride?: FsBridge,
   sessionIndexOverride?: SessionIndex,
   sessionDeleteOverride?: SessionDelete,
-  agentCatalogOverride?: AgentCatalog
+  agentCatalogOverride?: AgentCatalog,
+  /**
+   * A43：连接器（MCP）。`store` 不传 = 未注入，用于保留 NOT_IMPLEMENTED 分支；
+   * `launchPi` 缺省同样视为「pi 未定位」（探测会抛 PI_NOT_FOUND，绝不真 spawn）。
+   */
+  mcpOverride?: { store?: McpConfigStore; launchPi?: () => PiLaunchSpec | undefined }
 ): IpcRouter {
   const sessionService = stubSessionService(overrides)
   return createRouter(
@@ -111,7 +118,12 @@ function buildRouter(
       // 这样既有 4 参调用（以及所有不碰删除的用例）一行都不用改。
       sessionDelete: sessionDeleteOverride ?? {
         remove: () => Promise.reject(new Error('该会话删除方法不应被调用'))
-      }
+      },
+      // A43：可选依赖的条件注入（不传 = 未注入，见 buildRouter 注释）
+      ...(mcpOverride?.store === undefined ? {} : { mcpConfigStore: mcpOverride.store }),
+      ...(mcpOverride?.launchPi === undefined
+        ? {}
+        : { mcpProbeDeps: { launchPi: mcpOverride.launchPi } })
     },
     undefined,
     timeouts
@@ -946,5 +958,102 @@ describe('A18/A43：--agent 探测未定（unknown）时的拒绝文案', () => 
     } finally {
       warn.mockRestore()
     }
+  })
+})
+
+describe('A43 连接器（MCP）', () => {
+  let dir: string
+  let agentDir: string
+  let globalPath: string
+  let store: McpConfigStore
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'pi-mcp-router-'))
+    agentDir = join(dir, 'agent')
+    globalPath = join(agentDir, 'mcp.json')
+    store = createMcpConfigStore({ agentDir })
+  })
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  /** 既有装配 + 注入临时 agentDir 的 store（其余依赖保持默认） */
+  function routerWithStore(launchPi?: () => PiLaunchSpec | undefined): IpcRouter {
+    return buildRouter(
+      {},
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      launchPi === undefined ? { store } : { store, launchPi }
+    )
+  }
+
+  it('未注入 mcpConfigStore → NOT_IMPLEMENTED（既有装配不受影响）', async () => {
+    const result = await buildRouter().dispatch(IPC_INVOKE_CHANNELS.mcpList, {})
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error.code).toBe('NOT_IMPLEMENTED')
+    expect(result.error.message).toContain('MCP 配置服务未注入')
+  })
+
+  it('mcp:list → ok 且 servers 为空（只读，不建文件）', async () => {
+    const result = await routerWithStore().dispatch(IPC_INVOKE_CHANNELS.mcpList, {})
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const view = result.data as { agentDir: string; servers: unknown[]; globalExists: boolean }
+    expect(view.agentDir).toBe(agentDir)
+    expect(view.servers).toEqual([])
+    expect(view.globalExists).toBe(false)
+    expect(existsSync(globalPath)).toBe(false)
+  })
+
+  it('mcp:upsert（global）→ changed:true，写到注入的临时 agentDir', async () => {
+    const result = await routerWithStore().dispatch(IPC_INVOKE_CHANNELS.mcpUpsert, {
+      name: 'alpha',
+      scope: 'global',
+      transport: { kind: 'stdio', command: 'npx', args: ['-y', 'mcp-server'] },
+      mode: 'create'
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.data).toMatchObject({ changed: true, path: globalPath })
+    expect(existsSync(globalPath)).toBe(true)
+  })
+
+  it('mcp:remove 不存在的条目 → changed:false（幂等，不是 NOT_FOUND）', async () => {
+    const result = await routerWithStore().dispatch(IPC_INVOKE_CHANNELS.mcpRemove, {
+      name: 'nope',
+      scope: 'global'
+    })
+
+    expect(result).toMatchObject({ ok: true, data: { changed: false } })
+  })
+
+  it('mcp:upsert（project）无会话引用 → VALIDATION（不猜工作区）', async () => {
+    const result = await routerWithStore().dispatch(IPC_INVOKE_CHANNELS.mcpUpsert, {
+      name: 'alpha',
+      scope: 'project',
+      transport: { kind: 'stdio', command: 'npx' },
+      mode: 'create'
+    })
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error.code).toBe('VALIDATION')
+    expect(result.error.message).toContain('工作区')
+  })
+
+  it('mcp:probe 拿不到 pi 启动描述 → PI_NOT_FOUND（不 spawn 真实进程）', async () => {
+    const result = await routerWithStore(() => undefined).dispatch(IPC_INVOKE_CHANNELS.mcpProbe, {})
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error.code).toBe('PI_NOT_FOUND')
   })
 })

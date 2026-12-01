@@ -61,6 +61,12 @@ describe('IPC 通道白名单（§5.4）', () => {
         'pkg:preview',
         'pkg:install',
         'pkg:installCancel',
+        // A43 补充：连接器（MCP）合并视图 / 写入 / 启用停用 / 连接探测
+        'mcp:list',
+        'mcp:upsert',
+        'mcp:remove',
+        'mcp:setEnabled',
+        'mcp:probe',
         // A14 补充：模型管理（pi models.json / settings.json#defaultModel）
         'models:read',
         'models:setDefault',
@@ -210,5 +216,97 @@ describe('A40/A41：专家切换与上下文压缩的入参 schema', () => {
     // 缺 sessionKey（空对象）
     expect(schema.safeParse({}).success).toBe(false)
     expect(schema.safeParse({ sessionKey: 'k1', unknown: true }).success).toBe(false)
+  })
+})
+
+describe('A43：连接器（MCP）入参 schema', () => {
+  const upsert = getInputSchema(IPC_INVOKE_CHANNELS.mcpUpsert)
+  const remove = getInputSchema(IPC_INVOKE_CHANNELS.mcpRemove)
+  const probe = getInputSchema(IPC_INVOKE_CHANNELS.mcpProbe)
+
+  /** 合法基线：各用例只覆盖自己关心的字段 */
+  const base = {
+    name: 'acme',
+    scope: 'global',
+    transport: { kind: 'stdio', command: 'npx', args: ['-y', 'acme'] },
+    mode: 'create'
+  }
+
+  it('name 只接受字母、数字与 - _（1-64 字符）', () => {
+    expect(upsert.safeParse({ ...base, name: 'my-server_1' }).success).toBe(true)
+    expect(upsert.safeParse({ ...base, name: 'a'.repeat(64) }).success).toBe(true)
+    expect(upsert.safeParse({ ...base, name: 'a'.repeat(65) }).success).toBe(false)
+    expect(upsert.safeParse({ ...base, name: '' }).success).toBe(false)
+    expect(upsert.safeParse({ ...base, name: 'bad name' }).success).toBe(false)
+    expect(upsert.safeParse({ ...base, name: 'bad/name' }).success).toBe(false)
+  })
+
+  it('timeout 单位是秒（1-3600）：毫秒量级的值同样越界被拒', () => {
+    expect(upsert.safeParse({ ...base, timeout: 60 }).success).toBe(true)
+    expect(upsert.safeParse({ ...base, timeout: 3600 }).success).toBe(true)
+    expect(upsert.safeParse({ ...base, timeout: 0 }).success).toBe(false)
+    expect(upsert.safeParse({ ...base, timeout: 3601 }).success).toBe(false)
+    expect(upsert.safeParse({ ...base, timeout: 60_000 }).success).toBe(false)
+    expect(upsert.safeParse({ ...base, timeout: 1.5 }).success).toBe(false)
+  })
+
+  it('url 只接受 http(s)；command 是单个可执行文件，不许含换行', () => {
+    const http = (url: string): unknown => ({ ...base, transport: { kind: 'http', url } })
+    expect(upsert.safeParse(http('https://mcp.acme.test/mcp')).success).toBe(true)
+    // 内网 http 是真实用法（UI 层再给明文传输警告）
+    expect(upsert.safeParse(http('http://10.0.0.5:6001/mcp')).success).toBe(true)
+    expect(upsert.safeParse(http('ftp://mcp.acme.test/mcp')).success).toBe(false)
+    expect(upsert.safeParse(http('file:///etc/passwd')).success).toBe(false)
+    expect(upsert.safeParse(http('not-a-url')).success).toBe(false)
+
+    const stdio = (command: string): unknown => ({ ...base, transport: { kind: 'stdio', command } })
+    expect(upsert.safeParse(stdio('npx')).success).toBe(true)
+    expect(upsert.safeParse(stdio('npx\nrm -rf /')).success).toBe(false)
+    expect(upsert.safeParse(stdio('   ')).success).toBe(false)
+    // 结构字段互斥：stdio 里塞 url 会被 strict 拒，避免「既像 stdio 又像 http」
+    expect(
+      upsert.safeParse({
+        ...base,
+        transport: { kind: 'stdio', command: 'npx', url: 'https://x/y' }
+      }).success
+    ).toBe(false)
+  })
+
+  it('会话引用二选一：sessionKey 与 sessionFile 不能同时出现', () => {
+    expect(probe.safeParse({}).success).toBe(true)
+    expect(probe.safeParse({ sessionKey: 'k1' }).success).toBe(true)
+    expect(probe.safeParse({ sessionFile: 'C:/sessions/s.jsonl' }).success).toBe(true)
+    expect(probe.safeParse({ sessionKey: 'k1', sessionFile: 'C:/sessions/s.jsonl' }).success).toBe(
+      false
+    )
+    expect(
+      upsert.safeParse({ ...base, sessionKey: 'k1', sessionFile: 'C:/sessions/s.jsonl' }).success
+    ).toBe(false)
+  })
+
+  it('strict：多余字段被拒（含 path / agentDir / projectRoot 这类「客户端指定路径」）', () => {
+    expect(upsert.safeParse({ ...base, projectRoot: 'C:/work' }).success).toBe(false)
+    expect(upsert.safeParse({ ...base, agentDir: 'C:/pi' }).success).toBe(false)
+    expect(upsert.safeParse({ ...base, path: 'C:/pi/mcp.json' }).success).toBe(false)
+
+    expect(remove.safeParse({ name: 'acme', scope: 'global' }).success).toBe(true)
+    expect(remove.safeParse({ name: 'acme', scope: 'global', path: 'C:/x' }).success).toBe(false)
+
+    // env / headers 补丁里的项也只收 key + value
+    expect(
+      upsert.safeParse({ ...base, env: { set: [{ key: 'TOKEN', value: 'v', extra: 1 }] } }).success
+    ).toBe(false)
+    expect(
+      upsert.safeParse({ ...base, env: { set: [{ key: 'TOKEN', value: 'v' }], remove: ['OLD'] } })
+        .success
+    ).toBe(true)
+  })
+
+  it('exposure 写入侧只收 4 个规范值（codemode-deferred 只是读侧别名）', () => {
+    expect(upsert.safeParse({ ...base, exposure: 'codemode' }).success).toBe(true)
+    expect(upsert.safeParse({ ...base, exposure: 'deferred' }).success).toBe(true)
+    expect(upsert.safeParse({ ...base, exposure: 'codemode-deferred' }).success).toBe(false)
+    expect(upsert.safeParse({ ...base, exposure: 'direct' }).success).toBe(true)
+    expect(upsert.safeParse({ ...base, exposure: 'hidden' }).success).toBe(true)
   })
 })

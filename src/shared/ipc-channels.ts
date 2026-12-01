@@ -66,6 +66,16 @@ export const IPC_INVOKE_CHANNELS = {
   pkgInstall: 'pkg:install',
   /** A37：取消进行中的安装（幂等） */
   pkgInstallCancel: 'pkg:installCancel',
+  /** A43：连接器（MCP）合并视图（agentDir/mcp.json + 项目 .pi/mcp.json；密钥只有掩码） */
+  mcpList: 'mcp:list',
+  /** A43：新增/修改一个 MCP 服务器（按 scope 写对应文件；后端原子替换并留备份） */
+  mcpUpsert: 'mcp:upsert',
+  /** A43：删除一个 MCP 服务器（幂等：条目不存在也返回 changed:false） */
+  mcpRemove: 'mcp:remove',
+  /** A43：启停一个 MCP 服务器（project 作用域对用户级条目启停 = 写覆盖条目） */
+  mcpSetEnabled: 'mcp:setEnabled',
+  /** A43：探测连接（`pi mcp list --json`；只读，超时是结论不是失败） */
+  mcpProbe: 'mcp:probe',
   /** M4：偏好持久化（并行上限 / 空闲回收 / pi 路径 / 会话目录，§5.4 注） */
   configUpdate: 'config:update',
   /** M5：审批扩展的安装/协议状态（只读，不返回任何内容） */

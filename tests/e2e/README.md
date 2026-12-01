@@ -18,6 +18,8 @@ npm run test:e2e     # = npm run build && vitest run --project e2e
 
 - E3 审批（M5）、E5 关闭重开后的历史完整性、E6 主进程异常注入（E3/E5/E10 实际已在 `app.e2e.test.ts` 内）；
 - 真实 pi + 真实 provider 的链路（E2E 用 mock 保证确定性）。
+- 连接器面板（A43）的**项目作用域**：`.pi/mcp.json` 需要先建任务并给原生目录对话框打桩，成本高于收益；
+  该分支由 `tests/unit/mcp-config-store.test.ts`（S3/S4/S13/S20）与 `ipc-router` 的 project 用例覆盖。
 
 ## 计时类用例：`timing.e2e.test.ts`（§10 A1 / A6）
 

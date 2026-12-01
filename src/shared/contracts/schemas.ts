@@ -3,6 +3,12 @@ import { z } from 'zod'
 import { IPC_INVOKE_CHANNELS, type InvokeChannel } from '../ipc-channels'
 import { sessionKeySchema } from './common'
 import {
+  mcpProbeInputSchema,
+  mcpRemoveInputSchema,
+  mcpSetEnabledInputSchema,
+  mcpUpsertInputSchema
+} from './mcp'
+import {
   removeModelInputSchema,
   removeProviderInputSchema,
   setDefaultModelInputSchema,
@@ -397,6 +403,18 @@ export const invokeInputSchemas = {
   [IPC_INVOKE_CHANNELS.pkgPreview]: pkgPreviewInputSchema,
   [IPC_INVOKE_CHANNELS.pkgInstall]: pkgInstallInputSchema,
   [IPC_INVOKE_CHANNELS.pkgInstallCancel]: emptyInputSchema,
+  /**
+   * A43：MCP 连接器。
+   *
+   * 入参里**没有** path / agentDir / projectRoot：目标文件由 `scope` + 主进程推导的工作区决定，
+   * renderer 无法指定任意路径（与 `fs:*` / `pkg:*` 同一口径）。
+   * `mcp:list` 与 `mcp:probe` 都只带会话引用（用于推导项目级工作区），故共用同一份 schema。
+   */
+  [IPC_INVOKE_CHANNELS.mcpList]: mcpProbeInputSchema,
+  [IPC_INVOKE_CHANNELS.mcpUpsert]: mcpUpsertInputSchema,
+  [IPC_INVOKE_CHANNELS.mcpRemove]: mcpRemoveInputSchema,
+  [IPC_INVOKE_CHANNELS.mcpSetEnabled]: mcpSetEnabledInputSchema,
+  [IPC_INVOKE_CHANNELS.mcpProbe]: mcpProbeInputSchema,
   [IPC_INVOKE_CHANNELS.configUpdate]: configUpdateInputSchema,
   [IPC_INVOKE_CHANNELS.permissionStatus]: emptyInputSchema,
   [IPC_INVOKE_CHANNELS.extuiRespond]: extuiRespondInputSchema,

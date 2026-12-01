@@ -69,6 +69,15 @@ const api: PiApi = {
     install: (input) => invoke(IPC_INVOKE_CHANNELS.pkgInstall, input),
     installCancel: () => invoke(IPC_INVOKE_CHANNELS.pkgInstallCancel, {})
   },
+  // A43：连接器（MCP）。字段来自既有 `PiInvokeApi` 契约（api.ts / ipc-channels.ts 已声明），
+  // 这里补齐 preload 实现，否则 `api: PiApi` 赋值不成立；主进程 handler 由 MCP 任务补齐。
+  mcp: {
+    list: (input) => invoke(IPC_INVOKE_CHANNELS.mcpList, input ?? {}),
+    upsert: (input) => invoke(IPC_INVOKE_CHANNELS.mcpUpsert, input),
+    remove: (input) => invoke(IPC_INVOKE_CHANNELS.mcpRemove, input),
+    setEnabled: (input) => invoke(IPC_INVOKE_CHANNELS.mcpSetEnabled, input),
+    probe: (input) => invoke(IPC_INVOKE_CHANNELS.mcpProbe, input)
+  },
   agents: {
     list: (input) => invoke(IPC_INVOKE_CHANNELS.agentsList, input ?? {})
   },

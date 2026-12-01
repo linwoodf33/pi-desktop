@@ -10,6 +10,7 @@ import { createRouter } from './ipc/handlers'
 import { createAgentCatalog } from './services/agent-catalog'
 import { createSkillCatalog } from './services/skill-catalog'
 import { createModelConfigStore } from './services/model-config-store'
+import { createMcpConfigStore } from './services/mcp-config-store'
 import { createArtifactsService } from './services/artifacts'
 import { createAuditLog } from './services/audit-log'
 import { createConfigStore } from './services/config-store'
@@ -170,6 +171,9 @@ function bootstrappedWindow(): void {
   // 模型管理：默认指向 `<agent-dir>/models.json`（`PI_CODING_AGENT_DIR` 可覆盖）
   const modelConfigStore = createModelConfigStore()
 
+  // A43：连接器（MCP）配置：`<agent-dir>/mcp.json` + 项目 `.pi/mcp.json`（路径全由 scope 决定）
+  const mcpConfigStore = createMcpConfigStore()
+
   // A18：agent 目录。`--agent` 是否可用由 `pi --help` 探测（60s 缓存），
   // 未定位到 pi 时退回「不支持」，UI 就不显示 agent 选择器。
   const skillCatalog = createSkillCatalog()
@@ -246,6 +250,9 @@ function bootstrappedWindow(): void {
       // A37：插件清单 + 安装/预览/取消（安装与更新互斥）
       pkgCatalog,
       pkgInstaller,
+      // A43：连接器（MCP）配置读写 + 探测（探测复用 piLocator 已解析的启动命令）
+      mcpConfigStore,
+      mcpProbeDeps: { launchPi: () => Promise.resolve(piLocator.launch()) },
       fsBridge,
       sessionHistory,
       // A39：删除本地会话（仅历史任务；活跃会话由服务层 SESSION_BUSY 兜底）

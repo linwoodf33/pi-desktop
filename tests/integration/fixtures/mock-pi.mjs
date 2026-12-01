@@ -260,6 +260,72 @@ Set PI_SELF_UPDATE_COMMAND to customize how pi is updated.
   process.exit(0)
 }
 
+/**
+ * A43：`pi mcp list --json` 回放（仅测试用；**不进入 RPC 主循环**）。
+ *
+ * 回放的是主进程探测路径真正依赖的事实：JSON 走 stdout，**只要有条目连不上就 exit 1
+ * 但 JSON 仍然完整**（真实 pi 的语义，`mcp-probe.ts` 的头注释据此不拿 exit code 当结论）。
+ *
+ * `MOCK_PI_MCP_MODE`：
+ * - `ok`（默认）：按 `<MOCK_PI_AGENT_DIR>/mcp.json` 的条目逐条报 `connected`，exit 0；
+ * - `fail`：第一条报 `failed` + stderr 一段（含一段「疑似密钥」，用于验证脱敏），exit 1；
+ * - `hang`：不输出、不退出，等主进程超时收尾（验证 `timedOut`）；
+ * - `noop`：输出一段非 JSON 文本并 exit 0（验证 `outputTail` 降级）。
+ */
+if (argv[0] === 'mcp' && argv[1] === 'list') {
+  const mode = process.env['MOCK_PI_MCP_MODE'] ?? 'ok'
+  const agentDir = process.env['MOCK_PI_AGENT_DIR']
+
+  if (mode === 'hang') {
+    // 不 unref：主进程不杀就是本进程活着，模拟 stdio 服务器把 list 拖住
+    setInterval(() => undefined, 1000)
+  } else if (mode === 'noop') {
+    process.stdout.write('mock-pi: mcp subcommand produced no JSON\n')
+    process.exit(0)
+  } else {
+    let config = {}
+    if (agentDir !== undefined && agentDir.length > 0) {
+      try {
+        const text = readFileSync(join(agentDir, 'mcp.json'), 'utf8')
+        if (text.trim().length > 0) config = JSON.parse(text)
+      } catch {
+        /* 不存在 / 损坏：按空配置回放 */
+      }
+    }
+    const servers = config !== null && typeof config === 'object' ? config.mcpServers : undefined
+    const entries =
+      servers !== null && typeof servers === 'object' && !Array.isArray(servers)
+        ? Object.entries(servers)
+        : []
+
+    const payload = {
+      servers: entries.map(([name, entry], index) => {
+        const failed = mode === 'fail' && index === 0
+        return {
+          name,
+          scope: 'user',
+          source: 'mcp.json',
+          enabled: entry?.enabled !== false,
+          exposure: entry?.exposure ?? 'codemode',
+          transport:
+            entry?.url ?? `${entry?.command ?? ''} ${(entry?.args ?? []).join(' ')}`.trim(),
+          state: failed ? 'failed' : 'connected',
+          tools: failed ? [] : [{ name: 'mock_tool' }],
+          ...(failed ? { error: 'connect ECONNREFUSED 127.0.0.1:1' } : {})
+        }
+      }),
+      errors: []
+    }
+    if (mode === 'fail') {
+      process.stderr.write('mock-pi: 连接失败（token=super-secret-token）\n')
+      payload.errors.push('mcp.json: mock 服务器未连上')
+    }
+    process.stdout.write(`${JSON.stringify(payload)}\n`)
+    // 真实 pi：有一条连不上就 exit 1，但 JSON 照样完整输出
+    process.exit(mode === 'fail' ? 1 : 0)
+  }
+}
+
 /** A37：`pi install <source>` 子命令回放（仅测试用；**不进入 RPC 主循环**）。
  *
  * `MOCK_PI_INSTALL_MODE`：

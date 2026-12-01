@@ -7,6 +7,7 @@ import { ApprovalHost } from '../features/chat/ApprovalHost'
 import { Conversation } from '../features/chat/Conversation'
 import { DiagnosticsPanel } from '../features/diagnostics/DiagnosticsPanel'
 import { SkillsPanel } from '../features/skills/SkillsPanel'
+import { ConnectorsPanel } from '../features/connectors/ConnectorsPanel'
 import { PackagesPanel } from '../features/plugins/PackagesPanel'
 import { ModelManager } from '../features/models/ModelManager'
 import { SettingsPanel } from '../features/settings/SettingsPanel'
@@ -115,6 +116,8 @@ export function App() {
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
   /** A31：技能面板 */
   const [skillsOpen, setSkillsOpen] = useState(false)
+  /** A43：连接器（MCP 服务器）面板 */
+  const [connectorsOpen, setConnectorsOpen] = useState(false)
   /** A37：插件面板 */
   const [pluginsOpen, setPluginsOpen] = useState(false)
   /** A34：pi 更新面板 */
@@ -228,6 +231,16 @@ export function App() {
           }}
         >
           技能
+        </button>
+        <button
+          type="button"
+          className="btn btn--ghost app__bar-action"
+          data-testid="open-connectors"
+          onClick={() => {
+            setConnectorsOpen(true)
+          }}
+        >
+          连接器
         </button>
         <button
           type="button"
@@ -369,6 +382,23 @@ export function App() {
               })}
           onClose={() => {
             setSkillsOpen(false)
+          }}
+        />
+      ) : null}
+
+      {connectorsOpen ? (
+        <ConnectorsPanel
+          {...(task?.cwd === undefined || task.cwd.length === 0 ? {} : { cwd: task.cwd })}
+          {...(task === undefined
+            ? {}
+            : {
+                target: {
+                  ...(task.sessionKey === undefined ? {} : { sessionKey: task.sessionKey }),
+                  ...(task.filePath === undefined ? {} : { sessionFile: task.filePath })
+                }
+              })}
+          onClose={() => {
+            setConnectorsOpen(false)
           }}
         />
       ) : null}

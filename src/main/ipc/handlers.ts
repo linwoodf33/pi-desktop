@@ -28,6 +28,12 @@ import type {
   UpsertProviderInput
 } from '../../shared/contracts/model-config'
 import type {
+  McpProbeInput,
+  McpRemoveInput,
+  McpSetEnabledInput,
+  McpUpsertInput
+} from '../../shared/contracts/mcp'
+import type {
   AppConfigView,
   BootState,
   Diagnostics,
@@ -55,6 +61,9 @@ import {
 } from '../services/path-guard'
 import { realpathNative } from '../services/realpath-native'
 import type { ModelConfigStore } from '../services/model-config-store'
+import type { McpConfigStore } from '../services/mcp-config-store'
+import { createMcpProbe } from '../services/mcp-probe'
+import type { PiLaunchSpec } from '../transport/types'
 
 import { IpcRouter, type HandlerMap } from './router'
 import type { ArtifactsService } from '../services/artifacts'
@@ -124,6 +133,18 @@ export interface RouterDeps {
   /** A37：插件安装/预览/取消（会执行第三方代码）；缺失时相关通道报 `NOT_IMPLEMENTED`。 */
   pkgInstaller?: PiPackageInstaller
   /**
+   * A43：连接器（MCP）配置读写（两份 `mcp.json` 的合并视图 + 原子写入）。
+   * 可选：既有测试装配点不必改动；缺失时 `mcp:*` 五个通道统一报 `NOT_IMPLEMENTED`。
+   */
+  mcpConfigStore?: McpConfigStore
+  /**
+   * A43：探测用的 pi 启动描述来源（通常来自 pi-locator）。
+   * 缺省视为「pi 未定位」——探测服务会抛 `PI_NOT_FOUND`，而不是自己猜路径。
+   */
+  mcpProbeDeps?: {
+    launchPi?: () => PiLaunchSpec | undefined | Promise<PiLaunchSpec | undefined>
+  }
+  /**
    * A34：pi 版本检测 / 更新服务（`pi:updateCheck` / `pi:updateApply` / `pi:updateCancel`）。
    * 可选是刻意的：① 现有测试装配点（unit/integration 各一处）不必改动；
    * ② `session:create/resume` 的「更新中」gate 用可选链表达「没接线 = 不可能在更新」。
@@ -183,6 +204,13 @@ const DEFAULT_TIMEOUTS: Partial<Record<InvokeChannel, number>> = {
   [IPC_INVOKE_CHANNELS.pkgPreview]: 15_000,
   [IPC_INVOKE_CHANNELS.pkgInstall]: 660_000,
   [IPC_INVOKE_CHANNELS.pkgInstallCancel]: 5_000,
+  // A43：清单/写入只读写本地 JSON（原子替换 + 备份），正常是毫秒级
+  [IPC_INVOKE_CHANNELS.mcpList]: 10_000,
+  [IPC_INVOKE_CHANNELS.mcpUpsert]: 10_000,
+  [IPC_INVOKE_CHANNELS.mcpRemove]: 10_000,
+  [IPC_INVOKE_CHANNELS.mcpSetEnabled]: 10_000,
+  // A43：探测内层服务已有 20s 硬超时（超时本身是结论），外层必须更宽才不会被 router 先杀
+  [IPC_INVOKE_CHANNELS.mcpProbe]: 25_000,
   // 选文件走原生对话框（用户可能停留很久），给足预算；取消不算失败
   [IPC_INVOKE_CHANNELS.fsPickWorkspaceFile]: 300_000,
   // A27：列个工作区目录（只读 readdir）
@@ -288,6 +316,49 @@ export function createRouter(
       throw new IpcFailure('NOT_IMPLEMENTED', '更新服务未注入')
     }
     return piUpdate
+  }
+
+  /** A43：MCP 配置服务兜底（主进程漏注入时给明确错误码，而不是 undefined 崩溃） */
+  function requireMcpStore(): McpConfigStore {
+    const mcpConfigStore = deps.mcpConfigStore
+    if (mcpConfigStore === undefined) {
+      throw new IpcFailure('NOT_IMPLEMENTED', 'MCP 配置服务未注入')
+    }
+    return mcpConfigStore
+  }
+
+  /**
+   * A43 读侧（`mcp:list` / `mcp:probe`）：把会话引用解析成项目级工作区根，
+   * **解析失败一律降级为 undefined**（＝只看全局）。
+   *
+   * 为什么吞异常：`resolveWorkspaceRootForPick` 在带 `sessionFile` 时会读会话索引，那是一次
+   * 不受本通道控制的 I/O。只读面板不该因为一次索引读失败就整体报错 —— 会话引用缺失本来就
+   * 会返回 undefined，两种情形对用户是同一个结论。
+   */
+  async function resolveMcpProjectRoot(input: {
+    sessionKey?: string | undefined
+    sessionFile?: string | undefined
+  }): Promise<string | undefined> {
+    try {
+      return await resolveWorkspaceRootForPick(narrowSessionRef(input))
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * A43 写侧：`global` 不需要工作区；`project` 才解析，且**不吞异常**。
+   *
+   * 与读侧的区别是刻意的：写入发生在一次失败之后要能看出「是索引读坏了」而不只是
+   * 「需要工作区」；而「引用缺失」这种情况返回 undefined，由 store 抛 `VALIDATION`
+   * （`项目级配置需要当前任务的工作区`），错误码与文案统一在服务层，本层不自己判。
+   */
+  async function resolveMcpWriteRoot(
+    scope: 'global' | 'project',
+    input: { sessionKey?: string | undefined; sessionFile?: string | undefined }
+  ): Promise<string | undefined> {
+    if (scope !== 'project') return undefined
+    return await resolveWorkspaceRootForPick(narrowSessionRef(input))
   }
 
   /**
@@ -876,6 +947,69 @@ export function createRouter(
       return Promise.resolve(deps.modelConfigStore.removeModel(input.providerId, input.modelId))
     },
 
+    /**
+     * A43：连接器（MCP 服务器）配置读写 + 探测。
+     *
+     * 共同约束：入参**没有** path / agentDir / projectRoot。写到哪个文件只由 `scope` 决定，
+     * 项目级工作区根一律由主进程从 `sessionKey` / `sessionFile` 推导 —— renderer 无法指定路径，
+     * 与 `fs:*` / `pkg:*` 同一口径（否则 IPC 就成了任意路径写入器）。
+     * 目标文件解析、同名/非法条目校验、原子替换与备份全在 store 层，本层只搬移入参。
+     */
+    [IPC_INVOKE_CHANNELS.mcpList]: async (raw) => {
+      const store = requireMcpStore()
+      const projectRoot = await resolveMcpProjectRoot(raw as McpProbeInput)
+      // 只读：推不出工作区就只看全局清单（此时 projectPath 等字段为空）
+      return store.read(projectRoot)
+    },
+
+    /** A43：新增 / 修改一个服务器（`mode` 决定同名校验口径）。 */
+    [IPC_INVOKE_CHANNELS.mcpUpsert]: async (raw) => {
+      const store = requireMcpStore()
+      const input = raw as McpUpsertInput
+      const projectRoot = await resolveMcpWriteRoot(input.scope, input)
+      // project 作用域 + 无工作区：不在这里抛，交给 store 的 VALIDATION（错误码与文案统一）
+      return store.upsert(input, projectRoot)
+    },
+
+    /** A43：删除一个服务器（幂等：条目不存在 → `changed: false`）。 */
+    [IPC_INVOKE_CHANNELS.mcpRemove]: async (raw) => {
+      const store = requireMcpStore()
+      const input = raw as McpRemoveInput
+      const projectRoot = await resolveMcpWriteRoot(input.scope, input)
+      return store.remove(input, projectRoot)
+    },
+
+    /** A43：启停一个服务器（project 作用域对用户级条目启停 = 写一条覆盖条目）。 */
+    [IPC_INVOKE_CHANNELS.mcpSetEnabled]: async (raw) => {
+      const store = requireMcpStore()
+      const input = raw as McpSetEnabledInput
+      const projectRoot = await resolveMcpWriteRoot(input.scope, input)
+      return store.setEnabled(input, projectRoot)
+    },
+
+    /**
+     * A43：探测连接（`pi mcp list --json`，只读）。
+     *
+     * 三点：
+     * 1. 探测实例**不缓存**：`projectRoot` 与待脱敏的密钥集合每次都可能不同，缓存会串味。
+     * 2. `secretsForRedaction` 给的是两份 `mcp.json` 里的密钥明文，只喂给脱敏逻辑，
+     *    **绝不**进入返回值（否则「明文只进不出」就破了）。
+     * 3. 通道预算 25s > 服务内层 20s：内层超时会**正常返回** `timedOut: true`（那是结论），
+     *    外层多留的 5s 是给 spawn / 解析 / 进程树收尾的余量。
+     */
+    [IPC_INVOKE_CHANNELS.mcpProbe]: async (raw) => {
+      const store = requireMcpStore()
+      const projectRoot = await resolveMcpProjectRoot(raw as McpProbeInput)
+      const probe = createMcpProbe({
+        ...(deps.mcpProbeDeps?.launchPi === undefined
+          ? {}
+          : { launchPi: deps.mcpProbeDeps.launchPi }),
+        ...(projectRoot === undefined ? {} : { projectRoot }),
+        secrets: store.secretsForRedaction(projectRoot)
+      })
+      return probe.probe()
+    },
+
     [IPC_INVOKE_CHANNELS.configUpdate]: (raw): Promise<AppConfigView> =>
       deps.configStore.update(raw as ConfigUpdateInput),
 
@@ -937,6 +1071,20 @@ export function createRouter(
     ...(onError === undefined ? {} : { onError }),
     timeouts
   })
+}
+
+/**
+ * 逐字段收窄会话引用（`exactOptionalPropertyTypes` 下不能把 `string | undefined`
+ * 传给声明为可选 `string` 的属性）。两字段互斥由 zod schema 保证。
+ */
+function narrowSessionRef(input: {
+  sessionKey?: string | undefined
+  sessionFile?: string | undefined
+}): { sessionKey?: string; sessionFile?: string } {
+  return {
+    ...(input.sessionKey === undefined ? {} : { sessionKey: input.sessionKey }),
+    ...(input.sessionFile === undefined ? {} : { sessionFile: input.sessionFile })
+  }
 }
 
 /** zod 已校验过的会话引用 → 服务层入参（两字段互斥由 schema 保证） */

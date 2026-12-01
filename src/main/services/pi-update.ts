@@ -416,6 +416,11 @@ export function defaultRequestJson(url: URL, opts: RequestJsonOptions): Promise<
   return once(url, 1)
 }
 
+export interface SpawnPiOptions {
+  cwd?: string
+  env?: NodeJS.ProcessEnv
+}
+
 /**
  * 默认 spawn：`shell: false` + 参数数组（零 shell 解析面）。
  *
@@ -423,8 +428,16 @@ export function defaultRequestJson(url: URL, opts: RequestJsonOptions): Promise<
  * `command = node.exe`、`prefixArgs = [入口脚本]`），也可能带 `commandLine(args)`（只能
  * 经 `cmd.exe /d /s /c` 的兜底形态）。因此 `update` 必须追加在 **prefixArgs 之后**，
  * 并且在有 `commandLine` 时由它负责拼装 —— 与 `pi-locator.defaultRunCapture` 完全同构。
+ *
+ * `options.cwd` / `options.env` 均可选：不传就与改造前**完全一致**（继承当前进程的 cwd
+ * 与环境）。之所以要能传：`mcp list` 这类只读探测必须跑在用户项目根，让项目级
+ * `.pi/mcp.json` 参与解析；更新流程则不需要，保持原样最省心。
  */
-export function defaultSpawnPi(spec: PiLaunchSpec, argv: string[]): SpawnHandle {
+export function defaultSpawnPi(
+  spec: PiLaunchSpec,
+  argv: string[],
+  options?: SpawnPiOptions
+): SpawnHandle {
   const prefix = spec.prefixArgs ?? []
   const fullArgv =
     spec.commandLine !== undefined ? [...prefix, spec.commandLine(argv)] : [...prefix, ...argv]
@@ -432,6 +445,8 @@ export function defaultSpawnPi(spec: PiLaunchSpec, argv: string[]): SpawnHandle 
   const child = spawn(spec.command, fullArgv, {
     shell: false,
     windowsHide: true,
+    ...(options?.cwd === undefined ? {} : { cwd: options.cwd }),
+    ...(options?.env === undefined ? {} : { env: options.env }),
     ...(spec.windowsVerbatimArguments === true ? { windowsVerbatimArguments: true } : {}),
     stdio: ['ignore', 'pipe', 'pipe']
   })
