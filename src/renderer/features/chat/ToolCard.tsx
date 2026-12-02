@@ -40,6 +40,7 @@ export const ToolCard = memo(function ToolCard({ tool }: ToolCardProps) {
     <div
       className={`tool-card ${TOOL_STATUS_CLASS[tool.status]}`}
       data-testid="tool-card"
+      data-tool-call-id={tool.toolCallId}
       data-tool-status={tool.status}
     >
       <div className="tool-card__head">

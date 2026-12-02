@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import {
   THINKING_LEVELS,
@@ -8,6 +8,8 @@ import {
 } from '../../../shared/contracts/types'
 import { formatCost, formatTokens } from '../../lib/format'
 import type { ChatState } from '../../lib/reducer'
+import { installRevealHandler, type RevealTarget } from '../../lib/reveal-bridge'
+import { groupTimeline, isErrorGroup } from '../../lib/timeline'
 import type { VirtualTimelineControls } from '../../lib/use-virtual-timeline'
 import type { TaskItem } from '../../stores/sessionStore'
 import { Composer } from './Composer'
@@ -112,6 +114,38 @@ export function Conversation({
   const timelineControls = useRef<VirtualTimelineControls | null>(null)
   const [following, setFollowing] = useState(true)
   const showScrollToBottom = !following && !empty && task !== undefined
+
+  /**
+   * 「定位」桥（A42-R §3.2 / A42 §6）：右栏 `TodoRow` → 中栏。
+   *
+   * 右栏与中栏是 grid 的兄弟节点（`App.tsx` 零改动），所以用 `lib/reveal-bridge.ts`
+   * 做单向请求：这里注册处理器，按 `messageKey`（回落 `toolCallId`）找到所属轮次，
+   * 再走既有的 `timelineControls.scrollToTurn(index)`——**不**调用 `scrollToBottom()`
+   * 兜底，也不做锚点补偿（红线 R-10：只允许「保持跟随」与用户显式「定位」两种写入）。
+   *
+   * 离屏轮次是虚拟滚动的（尚未挂载），所以高亮要等它进入 DOM 后再加（见
+   * `highlightToolCall`）。滚动本身是瞬时赋值（无 smooth 动画），
+   * `prefers-reduced-motion` 只影响高亮脉冲的 CSS 动画。
+   */
+  useEffect(() => {
+    const reveal = (target: RevealTarget): void => {
+      const turns = groupTimeline(chat.messages)
+      const index = turns.findIndex(
+        (turn) =>
+          turn.user?.key === target.messageKey ||
+          turn.items.some(
+            (item) =>
+              !isErrorGroup(item) &&
+              (item.key === target.messageKey ||
+                (item.tools ?? []).some((tool) => tool.toolCallId === target.toolCallId))
+          )
+      )
+      if (index < 0) return
+      timelineControls.current?.scrollToTurn(index)
+      highlightToolCall(target.toolCallId)
+    }
+    return installRevealHandler(reveal)
+  }, [chat.messages])
 
   return (
     <section className="pane pane--chat" aria-label="对话">
@@ -235,6 +269,36 @@ export function Conversation({
       />
     </section>
   )
+}
+
+/** 定位高亮持续时长（A42 §6：1.2s） */
+const REVEAL_HIGHLIGHT_MS = 1200
+/** 等待离屏轮次挂载的上限（虚拟滚动的挂载在下一个 layout effect 完成） */
+const REVEAL_MOUNT_BUDGET_MS = 1000
+
+/**
+ * 高亮某个工具卡片（A42 §6）：轮次可能还是离屏的（虚拟滚动尚未挂载），
+ * 因此在一个有界的时间内逐帧重试查找，直到 `[data-tool-call-id]` 出现在 DOM。
+ */
+function highlightToolCall(toolCallId: string): void {
+  const deadline = performance.now() + REVEAL_MOUNT_BUDGET_MS
+  const tick = (): void => {
+    const card = findToolCard(toolCallId)
+    if (card !== null) {
+      card.classList.add('tool-card--reveal')
+      window.setTimeout(() => {
+        card.classList.remove('tool-card--reveal')
+      }, REVEAL_HIGHLIGHT_MS)
+      return
+    }
+    if (performance.now() < deadline) window.requestAnimationFrame(tick)
+  }
+  window.requestAnimationFrame(tick)
+}
+
+function findToolCard(toolCallId: string): HTMLElement | null {
+  const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-tool-call-id]'))
+  return cards.find((node) => node.dataset.toolCallId === toolCallId) ?? null
 }
 
 /** token / 成本 / 上下文用量（全部来自 pi，缺失显示「—」） */

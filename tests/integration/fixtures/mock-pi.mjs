@@ -51,6 +51,25 @@ const DELAY_MS = Number(process.env['MOCK_PI_DELAY_MS'] ?? '5')
 const TOOL_MODE = process.env['MOCK_PI_TOOL'] === '1'
 
 /**
+ * A42-R R4：`todo` 工具调用的回放模式（`tests/e2e/right-dock.e2e.test.ts` 的 ER1–ER12）。
+ *
+ * - `MOCK_PI_TODO=1` → 首轮 create 3 条任务；
+ * - `MOCK_PI_TODO=N`（N ≥ 2）→ 首轮 create N 条任务（ER7 用 100）；
+ * - 首轮 create 后紧跟一条 `update #2 → in_progress`；
+ * - 之后每轮只发一条 update（改 activeForm，不新增任务）；
+ * - 不设该 env 时 `TODO_COUNT === 0`，`completeRun` 走原有分支，行为逐字节不变。
+ */
+const TODO_RAW = process.env['MOCK_PI_TODO']
+const TODO_COUNT =
+  TODO_RAW === undefined || TODO_RAW === '0'
+    ? 0
+    : TODO_RAW === '1'
+      ? 3
+      : Math.max(1, Math.min(200, Math.floor(Number(TODO_RAW)) || 3))
+let todoRound = 0
+const TODO_SUBJECTS = ['读取右栏现状', '实现右栏分段', '补 ER1–ER12 E2E']
+
+/**
  * 失败尝试模拟（`MOCK_PI_ERROR_MODE=1`）：复现 pi 重试失败时的线上形态——
  * 连续 N 次 `message_start(空 assistant) → message_end(stopReason:'error', errorMessage, content:[])`，
  * **不发** 任何 text delta、**不发** 成功回复。
@@ -615,6 +634,17 @@ function startFailedAttempts() {
 
 /** 工具调用序列（docs/json.md#tool-execution-events）：start → end → toolResult 消息 */
 function emitToolSequence(toolCallId, toolName, args, output) {
+  // 真实 pi 在 `message_update.assistantMessageEvent.toolcall_end` 里携带参数，
+  // renderer 的工具卡 `argsText` 就来自这条（`reducer.ts` 的 applyMessageUpdate）；
+  // 缺了它，工具卡有输出但参数为空，`lib/todo.ts` 无 argsText 可解析。
+  writeRecord({
+    type: 'message_update',
+    message: { role: 'assistant', content: [], timestamp: Date.now() },
+    assistantMessageEvent: {
+      type: 'toolcall_end',
+      toolCall: { id: toolCallId, name: toolName, arguments: args }
+    }
+  })
   writeRecord({ type: 'tool_execution_start', toolCallId, toolName, args })
   writeRecord({
     type: 'tool_execution_end',
@@ -635,6 +665,64 @@ function emitToolSequence(toolCallId, toolName, args, output) {
       timestamp: Date.now()
     }
   })
+}
+
+/**
+ * `todo` 工具调用回放（`MOCK_PI_TODO`，见文件顶部开关说明）。
+ *
+ * 输出文案按 pi 的 `todo` 工具真实格式写（`Created #N: subject (status)`），
+ * renderer 的 `lib/todo.ts` 靠这行把合成节点 rebind 到真实 id。
+ * 首轮：`create`（第 1 条 completed → `任务 1/N`）+ `update #2 → in_progress`；
+ * 其后：只发一条 `update #2`（改 activeForm），任务条数不变。
+ */
+function emitTodoSequence() {
+  todoRound += 1
+
+  if (todoRound === 1) {
+    const tasks = []
+    for (let index = 0; index < TODO_COUNT; index += 1) {
+      const subject = TODO_SUBJECTS[index] ?? `补充任务 ${index + 1}`
+      tasks.push({
+        subject,
+        ...(index === 0 ? { status: 'completed' } : {}),
+        ...(index === 1 ? { activeForm: '实现右栏分段' } : {})
+      })
+    }
+
+    toolSeq += 1
+    emitToolSequence(
+      `call_mock_todo_${toolSeq}`,
+      'todo',
+      { action: 'create', tasks },
+      tasks
+        .map(
+          (task, index) => `Created #${index + 1}: ${task.subject} (${task.status ?? 'pending'})`
+        )
+        .join('\n')
+    )
+
+    toolSeq += 1
+    emitToolSequence(
+      `call_mock_todo_${toolSeq}`,
+      'todo',
+      { action: 'update', id: 2, status: 'in_progress', activeForm: '实现右栏分段' },
+      'Updated #2 (pending → in_progress)'
+    )
+    return
+  }
+
+  toolSeq += 1
+  emitToolSequence(
+    `call_mock_todo_${toolSeq}`,
+    'todo',
+    {
+      action: 'update',
+      id: 2,
+      status: 'in_progress',
+      activeForm: `实现右栏分段（第 ${todoRound} 轮）`
+    },
+    'Updated #2 (in_progress → in_progress)'
+  )
 }
 
 /**
@@ -746,9 +834,14 @@ async function emitToolSequenceWithApproval() {
 
 /** 一轮正常结束：message_end → turn_end → agent_end → agent_settled */
 async function completeRun(text) {
-  if (TOOL_MODE) {
+  // TODO_COUNT === 0 时条件退化为原来的 `if (TOOL_MODE)`，既有用例逐字节不变
+  if (TODO_COUNT > 0 || TOOL_MODE) {
     writeRecord({ type: 'message_end', message: assistantMessage(text, 'stop') })
-    await emitToolSequenceWithApproval()
+    if (TODO_COUNT > 0) {
+      emitTodoSequence()
+    } else {
+      await emitToolSequenceWithApproval()
+    }
     writeRecord({ type: 'turn_end', message: { role: 'assistant' }, toolResults: [] })
     writeRecord({ type: 'agent_end', messages: [], willRetry: false })
     messageCount += 2

@@ -554,7 +554,17 @@ type ToolLocation = { kind: 'streaming' } | { kind: 'message'; index: number }
  */
 function upsertTool(build: Build, item: ToolItem): void {
   if (findToolLocation(build, item.toolCallId) !== undefined) {
-    updateTool(build, item.toolCallId, () => item)
+    /**
+     * 后续事件（`tool_execution_update/end`、`toolResult`）在 pi 侧**不保证**带 `args`，
+     * 而 `createToolItem(undefined)` 会得到空 `argsText`。若直接整体替换，参数会在工具
+     * 收尾时被抹成空（A42-R 的任务清单就靠 `argsText` 回放）。所以参数类字段「空则保留旧值」，
+     * 其余字段（status/output/isError/durationMs…）仍按新事件覆盖。
+     */
+    updateTool(build, item.toolCallId, (existing) => ({
+      ...item,
+      argsText: item.argsText.length > 0 ? item.argsText : existing.argsText,
+      argsSummary: item.argsSummary.length > 0 ? item.argsSummary : existing.argsSummary
+    }))
     return
   }
   build.streamingTools = [...build.streamingTools, item]

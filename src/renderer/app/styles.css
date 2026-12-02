@@ -2818,3 +2818,366 @@ kbd {
   color: var(--error);
   overflow-wrap: anywhere;
 }
+
+/* ---------------------------------------------------------------- 右栏上下分段（A42-R） */
+
+/*
+ * 右栏 = 上段（产物，折叠后贴顶）+ 下段（任务，折叠后贴底）。
+ *
+ * 约束（A42-R §5.3）：
+ * - 不改 `.layout` / `.layout--artifacts-collapsed` 的 `grid-template-columns`（R-2），
+ *   也不碰 `.pane__rail` 的 46px 整栏折叠；
+ * - 段内折叠只通过段根 `[data-form='open|head']` 与滚动体的 `[hidden]` 表达；
+ * - 折叠横条恒高 28px（R-4）：`height` + `min-height` 双写，禁止换行 / 被 flex 压缩；
+ * - 只新增 `right-dock__*` / `todo-dock__*` 命名空间，不覆盖既有选择器语义。
+ */
+.pane--right-dock {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden; /* 两段都折叠时的中间留白不产生滚动 */
+}
+
+.right-dock__segment {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* 上段：产物（右栏主诉求，任务段出现时被压缩但有保底） */
+.right-dock__segment--artifacts {
+  flex: 1 1 auto;
+  min-height: 120px; /* 展开态保底：44px header + 至少两条产物 */
+}
+
+.right-dock__segment--artifacts[data-form='head'] {
+  flex: 0 0 28px;
+  height: 28px;
+  min-height: 28px;
+  overflow: hidden;
+}
+
+/* 下段：任务清单（R3 接线；`margin-top:auto` 一条规则让它恒贴底） */
+.right-dock__segment--todo {
+  flex: 0 0 auto;
+  margin-top: auto;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.right-dock__segment--todo[data-form='head'] {
+  height: 28px;
+  min-height: 28px;
+  overflow: hidden;
+}
+
+/* 28px 恒高折叠横条（整条是 <button>，占满右栏宽） */
+.right-dock__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 12px;
+  border: 0;
+  background: var(--bg-panel);
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  line-height: 28px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-align: left;
+  cursor: pointer;
+}
+
+.right-dock__head:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.right-dock__head-title {
+  flex: 0 0 auto;
+  font-weight: 600;
+}
+
+.right-dock__head-note {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.right-dock__caret {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+/* 展开态 header 里的段内折叠按钮（24x24 图标位，不挤动「刷新 / 折叠」） */
+.right-dock__segment-toggle {
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0;
+  line-height: 1;
+}
+
+/* 任务段主体：约 8–12 行，超出在段内滚动 */
+.todo-dock__body {
+  max-height: min(38vh, 320px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+}
+
+.todo-dock__note {
+  margin: 6px 12px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+/* R-7：任何 `display:` 声明都必须配套 `[hidden]`，否则折叠后内容仍然可见 */
+.todo-dock__body[hidden],
+.right-dock__body[hidden] {
+  display: none;
+}
+
+@media (max-width: 1100px) {
+  .todo-dock__body {
+    max-height: 30vh;
+  }
+}
+
+/* ---------------------------------------------------------------- 右栏任务段（A42-R §2.2 / §5，R3） */
+
+/*
+ * 任务段的**补充**样式（段根 / 28px 横条 / body 的上方已有 `right-dock__*` 规则）。
+ * 约束沿用 R-3 / R-4 / R-7 / R-12：
+ * - 只用既有主题变量 + `color-mix`（不新增 `--todo-*`）；
+ * - 行高恒 24px（窄窗 22px），单行省略，不因文本换行撑高；
+ * - `[hidden]` 已在上面配套 `display:none`。
+ */
+
+/* 折叠横条内「计数 + activeForm」一个 flex 体：省略号只作用在这里 */
+.todo-dock__live {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.todo-dock__active {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-faint);
+}
+
+/* 进度条：2px 细线，语义由外层 role="progressbar" 承担 */
+.todo-dock__progress {
+  height: 2px;
+  margin: 0 12px;
+  background: var(--border);
+  border-radius: 1px;
+  overflow: hidden;
+}
+
+.todo-dock__progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.todo-dock__list {
+  list-style: none;
+  margin: 4px 0 6px;
+  padding: 0 6px;
+}
+
+/* 单行：24px（12px/1.5 + 2px padding 的等效密度） */
+.todo-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.todo-item--in_progress {
+  border-left: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.todo-item--completed {
+  color: var(--text-faint);
+}
+
+.todo-item--completed .todo-item__subject {
+  text-decoration: line-through;
+}
+
+.todo-item--placeholder {
+  opacity: 0.4;
+  border-left: 1px dashed var(--border-strong);
+}
+
+.todo-item__glyph {
+  flex: 0 0 auto;
+  width: 12px;
+  text-align: center;
+}
+
+.todo-item__id {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-faint);
+}
+
+.todo-item__subject {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.todo-item__meta {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.todo-item__blocked {
+  flex: 0 0 auto;
+  font-size: 10px;
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  border-radius: 4px;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+/* 「定位」：默认文字；窄窗收成 24px 图标（§7.2） */
+.todo-item__reveal {
+  flex: 0 0 auto;
+  height: 18px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.todo-item__reveal:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.todo-item__reveal:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.todo-item__reveal-icon {
+  display: none;
+}
+
+/* 折叠横条 + 整栏折叠入口并排（R2 遗留修复：head 折叠态仍可收起整栏） */
+.right-dock__head-row {
+  display: flex;
+  align-items: center;
+  flex: 0 0 28px;
+  height: 28px;
+  min-height: 28px;
+  overflow: hidden;
+}
+
+.right-dock__head-row > .right-dock__head {
+  flex: 1 1 auto;
+  width: auto;
+}
+
+.right-dock__head-action {
+  flex: 0 0 auto;
+  width: 24px;
+  min-width: 24px;
+  height: 22px;
+  margin: 0 4px 0 0;
+  padding: 0;
+  line-height: 1;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+/* 「定位」高亮（A42 §6 / ET6）：静态描边；脉冲只在允许动效时启用 */
+.tool-card--reveal {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tool-card--reveal {
+    animation: tool-card-reveal-pulse 1.2s ease-out;
+  }
+
+  @keyframes tool-card-reveal-pulse {
+    from {
+      outline-color: var(--accent);
+      outline-offset: 6px;
+    }
+    to {
+      outline-color: var(--accent);
+      outline-offset: 2px;
+    }
+  }
+}
+
+/* 窄窗（≤1320，右栏 268px）：只保留 glyph + subject + 阻塞徽标 + 定位图标（§7.2） */
+@media (max-width: 1320px) {
+  .todo-item__id,
+  .todo-item__meta,
+  .todo-dock__active {
+    display: none;
+  }
+
+  .todo-item {
+    height: 22px;
+  }
+
+  .todo-item__reveal {
+    width: 24px;
+    min-width: 24px;
+    padding: 0;
+  }
+
+  .todo-item__reveal-text {
+    display: none;
+  }
+
+  .todo-item__reveal-icon {
+    display: inline;
+  }
+}
+
+/* ≤1100：仓库原本没有该断点规则，这里只收窄任务段的滚动高度（不影响旧布局） */
+@media (max-width: 1100px) {
+  .todo-dock__body {
+    max-height: 30vh;
+  }
+}

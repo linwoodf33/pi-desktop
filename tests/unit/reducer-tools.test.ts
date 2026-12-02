@@ -330,4 +330,20 @@ describe('乐观插入的用户消息被 pi 回显时就地替换（不重复成
 
     expect(state.messages).toHaveLength(3)
   })
+
+  it('工具收尾事件不带 args 时不清空已有 argsText（A42-R 任务清单依赖参数回放）', () => {
+    const state = reduceRecords(initialChatState, [
+      {
+        type: 'tool_execution_start',
+        toolCallId: 'call_1',
+        toolName: 'todo',
+        args: { action: 'create' }
+      },
+      { type: 'tool_execution_end', toolCallId: 'call_1', toolName: 'todo', isError: false }
+    ] as never[])
+
+    const tool = state.streamingTools.find((item) => item.toolCallId === 'call_1')
+    expect(tool?.argsText).toBe(formatArgs({ action: 'create' }))
+    expect(tool?.status).toBe('success')
+  })
 })
