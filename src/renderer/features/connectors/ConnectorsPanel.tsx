@@ -655,16 +655,27 @@ function TransportSummary({ server }: { server: McpServerView }): React.JSX.Elem
 
 /** 探测结果：exitCode 不是结论，state / errors 才是 */
 function ProbeResult({ result }: { result: McpProbeResult }): React.JSX.Element {
+  /**
+   * 「超时」不等于「没结果」。
+   *
+   * stdio 服务器（`uvx …` / `npx …`）是长驻进程：pi 已经打印完 JSON 仍会等子进程收尾，
+   * 所以对**健康**的 stdio 服务器，`pi mcp list` 本来就不会自己退出，探针必然在 20s 处
+   * 强制结束。这时如果把它写成「探测超时」当失败看，用户会以为功能坏了 —— 真正有意义的是
+   * 已收到的每台服务器的 state。只有「超时且一台都没收到」才是真的没结论。
+   */
+  const hasConclusion = result.servers.length > 0 || result.errors.length > 0
+  const headline =
+    result.timedOut && hasConclusion
+      ? `已拿到结论（用时 ${Math.round(result.elapsedMs / 1000)}s）：stdio 服务器不会自己退出，20s 后已强制结束`
+      : result.timedOut
+        ? `探测超时：${Math.round(result.elapsedMs / 1000)}s 内没有拿到任何结论（进程已强制结束）`
+        : `探测完成，用时 ${Math.round(result.elapsedMs / 1000)}s`
+  // 首次跑 `uvx`/`npx` 的 MCP 服务器常卡在下载依赖，这条提示能省掉一轮「是不是坏了」的怀疑
+  const downloading = result.servers.some((server) => /Downloading/i.test(server.error ?? ''))
+
   return (
     <div className="connectors__probe" data-testid="connector-probe-result">
-      <p className="settings__note">
-        {result.timedOut
-          ? `探测超时（已等 ${Math.round(result.elapsedMs / 1000)}s，进程已被结束）。`
-          : `探测完成，用时 ${Math.round(result.elapsedMs / 1000)}s。`}
-        {result.exitCode === 0 || result.exitCode === null
-          ? ''
-          : `（pi 退出码 ${String(result.exitCode)}：有服务器未连上，属正常结论）`}
-      </p>
+      <p className="settings__note">{headline}</p>
       {result.servers.length === 0 ? (
         <p className="settings__note">没有可报告的服务器。</p>
       ) : (
@@ -683,6 +694,12 @@ function ProbeResult({ result }: { result: McpProbeResult }): React.JSX.Element 
           ))}
         </ul>
       )}
+      {downloading ? (
+        <p className="settings__note">
+          有服务器正在<b>首次下载依赖</b>（上面能看到 <code>Downloading …</code>）：等它装完再点一次
+          「测试连接」即可，这不是配置错误。
+        </p>
+      ) : null}
       {result.errors.length === 0 ? null : (
         <ul className="connectors__warnings">
           {result.errors.map((item) => (
@@ -694,7 +711,8 @@ function ProbeResult({ result }: { result: McpProbeResult }): React.JSX.Element 
         <pre className="connectors__output">{result.outputTail}</pre>
       )}
       <p className="connectors__meta">
-        这是命令行层的连接结论：会话内被扩展接管的 MCP 行为以 pi 的 <code>/mcp</code> 为准。
+        这是命令行层的连接结论（退出码不是判据：pi 只要有一台连不上就 exit 1，但结论仍在 JSON
+        里）。会话内被扩展接管的 MCP 以 pi 的 <code>/mcp</code> 为准。
       </p>
     </div>
   )
