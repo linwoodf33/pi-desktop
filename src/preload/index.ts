@@ -76,7 +76,8 @@ const api: PiApi = {
     upsert: (input) => invoke(IPC_INVOKE_CHANNELS.mcpUpsert, input),
     remove: (input) => invoke(IPC_INVOKE_CHANNELS.mcpRemove, input),
     setEnabled: (input) => invoke(IPC_INVOKE_CHANNELS.mcpSetEnabled, input),
-    probe: (input) => invoke(IPC_INVOKE_CHANNELS.mcpProbe, input)
+    probe: (input) => invoke(IPC_INVOKE_CHANNELS.mcpProbe, input),
+    probeOne: (input) => invoke(IPC_INVOKE_CHANNELS.mcpProbeOne, input)
   },
   agents: {
     list: (input) => invoke(IPC_INVOKE_CHANNELS.agentsList, input ?? {})

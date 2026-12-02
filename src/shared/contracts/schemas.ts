@@ -4,6 +4,7 @@ import { IPC_INVOKE_CHANNELS, type InvokeChannel } from '../ipc-channels'
 import { sessionKeySchema } from './common'
 import {
   mcpProbeInputSchema,
+  mcpProbeOneInputSchema,
   mcpRemoveInputSchema,
   mcpSetEnabledInputSchema,
   mcpUpsertInputSchema
@@ -415,6 +416,7 @@ export const invokeInputSchemas = {
   [IPC_INVOKE_CHANNELS.mcpRemove]: mcpRemoveInputSchema,
   [IPC_INVOKE_CHANNELS.mcpSetEnabled]: mcpSetEnabledInputSchema,
   [IPC_INVOKE_CHANNELS.mcpProbe]: mcpProbeInputSchema,
+  [IPC_INVOKE_CHANNELS.mcpProbeOne]: mcpProbeOneInputSchema,
   [IPC_INVOKE_CHANNELS.configUpdate]: configUpdateInputSchema,
   [IPC_INVOKE_CHANNELS.permissionStatus]: emptyInputSchema,
   [IPC_INVOKE_CHANNELS.extuiRespond]: extuiRespondInputSchema,

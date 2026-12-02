@@ -18,6 +18,8 @@ import type {
 import type {
   McpCatalogView,
   McpProbeInput,
+  McpProbeOneInput,
+  McpProbeOneResult,
   McpProbeResult,
   McpRemoveInput,
   McpSetEnabledInput,
@@ -251,6 +253,14 @@ export interface PiInvokeApi {
      * 只有 pi 未定位才返回 `PI_NOT_FOUND`。
      */
     probe(input: McpProbeInput): Promise<Result<McpProbeResult>>
+    /**
+     * A43：只测**这一台**。
+     *
+     * 与 `probe` 的区别：`probe` 是 pi 的「连全部」口径（慢、有副作用、一台坏看不出别的好），
+     * 这里由主进程直接和该服务器握手（stdio：JSON-RPC initialize + tools/list），
+     * 不会启动其它服务器，也不改任何配置。
+     */
+    probeOne(input: McpProbeOneInput): Promise<Result<McpProbeOneResult>>
   }
   agents: {
     /**

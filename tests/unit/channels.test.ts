@@ -67,6 +67,7 @@ describe('IPC 通道白名单（§5.4）', () => {
         'mcp:remove',
         'mcp:setEnabled',
         'mcp:probe',
+        'mcp:probeOne',
         // A14 补充：模型管理（pi models.json / settings.json#defaultModel）
         'models:read',
         'models:setDefault',

@@ -23,6 +23,8 @@ import type {
   McpWriteResult
 } from '../../shared/contracts/mcp'
 import { IpcFailure } from '../../shared/contracts/result'
+// 单台探测的可执行配置类型：定义在握手服务里（含明文 env / header，不进 IPC）
+import type { McpHandshakeTarget } from './mcp-handshake'
 
 /**
  * MCP 服务配置读写（pi 的 `<agent-dir>/mcp.json` 与 `<project>/.pi/mcp.json`）。
@@ -90,6 +92,13 @@ export interface McpConfigStore {
    * 才能脱敏。返回值**绝不**进入任何 IPC 出参。
    */
   secretsForRedaction: (projectRoot?: string) => string[]
+  /**
+   * **仅供主进程内部使用**：某台合并后的服务器的「可直接执行配置」（含 env / header 明文）。
+   *
+   * 单台探测要真的 spawn / 发请求，必须拿到明文；返回值**绝不**进 IPC 出参。
+   * 返回 undefined = 条目不存在、形态不明（既没有 command 也没有 url）或不是对象。
+   */
+  handshakeTargetFor: (name: string, projectRoot?: string) => McpHandshakeTarget | undefined
 }
 
 /** 已建模字段；其余键（oauth / type / 自定义）算「额外字段」，写回时原样保留 */
@@ -935,6 +944,73 @@ export function createMcpConfigStore(options: McpConfigStoreOptions = {}): McpCo
   }
 
   /**
+   * 取某台服务器合并后的可执行配置（单台探测用）。
+   *
+   * 合并规则与视图一致：项目级覆盖用户级的**字段**，所以 `{...user, ...project}` 后取结构字段；
+   * 只认字符串值（数字/布尔在 pi 侧也会被跳过，这里同样不渲染成字符串）。
+   */
+  function handshakeTargetFor(name: string, projectRoot?: string): McpHandshakeTarget | undefined {
+    const warnings: string[] = []
+    const root = normalizeRoot(projectRoot)
+    const userServers = serversOfLenient(
+      readForView(globalPath, '用户级 mcp.json').config,
+      '用户级 mcp.json',
+      warnings
+    )
+    const targetProjectPath = projectPathOf(root)
+    const projectServers =
+      targetProjectPath === undefined
+        ? {}
+        : serversOfLenient(
+            readForView(targetProjectPath, '项目级 mcp.json').config,
+            '项目级 mcp.json',
+            warnings
+          )
+
+    const userEntry = isObject(userServers[name]) ? userServers[name] : undefined
+    const projectEntry = isObject(projectServers[name]) ? projectServers[name] : undefined
+    if (userEntry === undefined && projectEntry === undefined) return undefined
+    const merged: JsonObject = { ...(userEntry ?? {}), ...(projectEntry ?? {}) }
+
+    const stringMap = (key: string): Record<string, string> | undefined => {
+      const raw = merged[key]
+      if (!isObject(raw)) return undefined
+      const out: Record<string, string> = {}
+      for (const [entryKey, value] of Object.entries(raw)) {
+        if (typeof value === 'string') out[entryKey] = value
+      }
+      return Object.keys(out).length === 0 ? undefined : out
+    }
+
+    const url = asString(merged['url'])
+    if (url !== undefined && url.trim().length > 0) {
+      const headers = stringMap('headers')
+      return { kind: 'http', url: url.trim(), ...(headers === undefined ? {} : { headers }) }
+    }
+
+    const command = asString(merged['command'])
+    if (command === undefined || command.trim().length === 0) return undefined
+    const rawArgs = merged['args']
+    const args = Array.isArray(rawArgs)
+      ? rawArgs.filter((item): item is string => typeof item === 'string')
+      : []
+    const env = stringMap('env')
+    // pi 语义：相对 cwd 相对会话目录；探测时的工作目录就是工作区根（没有则 agentDir）
+    const rawCwd = asString(merged['cwd'])
+    const cwd =
+      rawCwd === undefined || rawCwd.trim().length === 0
+        ? undefined
+        : resolve(root ?? agentDir, rawCwd.trim())
+    return {
+      kind: 'stdio',
+      command: command.trim(),
+      args,
+      ...(cwd === undefined ? {} : { cwd }),
+      ...(env === undefined ? {} : { env })
+    }
+  }
+
+  /**
    * 收集两份 mcp.json 的 env / headers 值（只认字符串，非字符串按「不是密钥」跳过）。
    *
    * 用与 `read` 相同的宽松读取：坏 JSON 只是没有明文可脱敏，不能让探测整个失败。
@@ -965,5 +1041,5 @@ export function createMcpConfigStore(options: McpConfigStoreOptions = {}): McpCo
     return [...secrets]
   }
 
-  return { paths, read, upsert, remove, setEnabled, secretsForRedaction }
+  return { paths, read, upsert, remove, setEnabled, secretsForRedaction, handshakeTargetFor }
 }

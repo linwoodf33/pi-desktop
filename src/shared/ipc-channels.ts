@@ -76,6 +76,8 @@ export const IPC_INVOKE_CHANNELS = {
   mcpSetEnabled: 'mcp:setEnabled',
   /** A43：探测连接（`pi mcp list --json`；只读，超时是结论不是失败） */
   mcpProbe: 'mcp:probe',
+  /** A43：只测一台（主进程直接握手：stdio 走 JSON-RPC，http 走 initialize；不碰其它服务器） */
+  mcpProbeOne: 'mcp:probeOne',
   /** M4：偏好持久化（并行上限 / 空闲回收 / pi 路径 / 会话目录，§5.4 注） */
   configUpdate: 'config:update',
   /** M5：审批扩展的安装/协议状态（只读，不返回任何内容） */

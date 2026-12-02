@@ -29,6 +29,7 @@ import type {
 } from '../../shared/contracts/model-config'
 import type {
   McpProbeInput,
+  McpProbeOneInput,
   McpRemoveInput,
   McpSetEnabledInput,
   McpUpsertInput
@@ -63,6 +64,7 @@ import { realpathNative } from '../services/realpath-native'
 import type { ModelConfigStore } from '../services/model-config-store'
 import type { McpConfigStore } from '../services/mcp-config-store'
 import { createMcpProbe } from '../services/mcp-probe'
+import { handshakeMcpServer } from '../services/mcp-handshake'
 import type { PiLaunchSpec } from '../transport/types'
 
 import { IpcRouter, type HandlerMap } from './router'
@@ -212,6 +214,8 @@ const DEFAULT_TIMEOUTS: Partial<Record<InvokeChannel, number>> = {
   // A43：探测内层服务已有 20s 硬超时（超时本身是结论），外层必须更宽才不会被 router 先杀
   // A43：探测前可能要先「按需定位」pi（最长 30s）再跑 pi mcp list（内层 20s 超时），留余量
   [IPC_INVOKE_CHANNELS.mcpProbe]: 60_000,
+  // A43：单台握手服务内部 10s 超时，外层留余量（spawn + 一次网络往返）
+  [IPC_INVOKE_CHANNELS.mcpProbeOne]: 15_000,
   // 选文件走原生对话框（用户可能停留很久），给足预算；取消不算失败
   [IPC_INVOKE_CHANNELS.fsPickWorkspaceFile]: 300_000,
   // A27：列个工作区目录（只读 readdir）
@@ -1009,6 +1013,32 @@ export function createRouter(
         secrets: store.secretsForRedaction(projectRoot)
       })
       return probe.probe()
+    },
+
+    /**
+     * A43：只测一台（v0.18.0）。
+     *
+     * 为什么不用 `pi mcp list`：它只能「连全部」，单台测试会把其它服务器都拉起来。
+     * 这里直接和该服务器握手：stdio 走 `initialize` → `tools/list`（JSON-RPC over stdio），
+     * http 走 POST `initialize`；**不启动其它服务器、不写任何配置**。
+     *
+     * 明文 env / header 只在主进程内使用（`handshakeTargetFor`），返回值里只有 state 与工具名。
+     */
+    [IPC_INVOKE_CHANNELS.mcpProbeOne]: async (raw) => {
+      const input = raw as McpProbeOneInput
+      const store = requireMcpStore()
+      const projectRoot = await resolveMcpProjectRoot(input)
+      const target = store.handshakeTargetFor(input.name, projectRoot)
+      if (target === undefined) {
+        throw new IpcFailure(
+          'NOT_FOUND',
+          `找不到服务器 ${input.name} 的可执行配置（既没有 command 也没有 url）`
+        )
+      }
+      return handshakeMcpServer(input.name, target, {
+        secrets: store.secretsForRedaction(projectRoot),
+        clientVersion: deps.appVersion?.() ?? '0.0.0'
+      })
     },
 
     [IPC_INVOKE_CHANNELS.configUpdate]: (raw): Promise<AppConfigView> =>

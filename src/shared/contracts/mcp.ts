@@ -219,6 +219,39 @@ export const mcpProbeInputSchema = z
   .strict()
   .refine(sessionRefRefine, sessionRefMessage)
 
+/**
+ * `mcp:probeOne` 入参（A43 / v0.18.0）：只测**一台**服务器。
+ *
+ * 为什么需要单独的通道：`pi mcp list` 只能「连全部」，面板里点一次就等于把所有启用的
+ * 服务器都起一遍（慢、有副作用、有一台坏就看不出另一台好）。单台探测由主进程直接和
+ * 该服务器握手（stdio：spawn + JSON-RPC；http：initialize 请求），**不碰其它服务器**。
+ */
+export const mcpProbeOneInputSchema = z
+  .object({
+    ...{
+      sessionKey: z.string().min(1).max(128).optional(),
+      sessionFile: z.string().min(1).max(2048).optional()
+    },
+    name: mcpNameSchema
+  })
+  .strict()
+  .refine(sessionRefRefine, sessionRefMessage)
+
+/** 出参：单台探测结论（`state` 与 `pi mcp list` 的取值保持一致，便于 UI 复用样式） */
+export const mcpProbeOneResultSchema = z
+  .object({
+    name: z.string(),
+    kind: z.enum(['stdio', 'http']),
+    state: z.enum(['connected', 'failed']),
+    /** `initialize` 里声明的服务器名/版本（服务端自报，可能缺） */
+    serverName: z.string().optional(),
+    toolCount: z.number().int().min(0),
+    tools: z.array(z.string()),
+    error: z.string().optional(),
+    elapsedMs: z.number()
+  })
+  .strict()
+
 /** 出参：env / header 的一个键（只有键名与掩码提示，没有明文） */
 export const mcpSecretKeyViewSchema = z.object({ key: z.string(), hint: z.string() }).strict()
 
@@ -384,6 +417,8 @@ export type McpCatalogView = z.infer<typeof mcpCatalogViewSchema>
 export type McpWriteResult = z.infer<typeof mcpWriteResultSchema>
 export type McpProbeServer = z.infer<typeof mcpProbeServerSchema>
 export type McpProbeResult = z.infer<typeof mcpProbeResultSchema>
+export type McpProbeOneInput = z.infer<typeof mcpProbeOneInputSchema>
+export type McpProbeOneResult = z.infer<typeof mcpProbeOneResultSchema>
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)

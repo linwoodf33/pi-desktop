@@ -2798,3 +2798,23 @@ kbd {
 .connectors__runtime code {
   color: var(--text);
 }
+
+/* 连接器：单台「测试这一台」的行内结果（A43 / v0.18.0） */
+.connectors__one-probe {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.connectors__one-probe-ok {
+  font-size: 11.5px;
+  color: var(--ok);
+}
+
+.connectors__one-probe-bad {
+  font-size: 11.5px;
+  color: var(--error);
+  overflow-wrap: anywhere;
+}

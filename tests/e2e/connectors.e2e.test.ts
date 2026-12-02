@@ -443,3 +443,61 @@ describe('A43 连接器面板 —— 会话内 MCP 被扩展接管', () => {
     expect(text).toContain('/mcp')
   }, 120_000)
 })
+
+describe('A43 连接器面板 —— 只测这一台', () => {
+  let launched: LaunchedApp
+
+  beforeAll(async () => {
+    // 一台真的能握手的 stdio 服务器（最小 MCP 夹具）+ 一台连不上的邻居：
+    // 单台测试的判据就是「邻居坏着也不影响这一台的结论」。
+    launched = await launchApp('probe-one', {
+      mcp: {
+        mcpServers: {
+          mock: {
+            command: process.execPath,
+            args: [resolve(APP_ROOT, 'tests/integration/fixtures/mock-mcp-server.mjs')]
+          },
+          neighbour: { url: 'http://127.0.0.1:9/mcp' }
+        }
+      }
+    })
+  }, 180_000)
+
+  afterAll(async () => {
+    await launched?.app.close().catch(() => {})
+    if (launched !== undefined) {
+      await rm(launched.tempRoot, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+
+  it('E11 条目上「测试这一台」：只连它，邻居坏着也照样 connected', async () => {
+    const { page } = launched
+    await page.click('[data-testid="open-connectors"]')
+    await page.waitForSelector('[data-testid="connectors-panel"]', { timeout: 20_000 })
+
+    await expect
+      .poll(async () => page.locator('[data-testid="connector-item"]').count(), {
+        timeout: 20_000
+      })
+      .toBe(2)
+
+    const item = page.locator('[data-testid="connector-item"]').filter({ hasText: 'mock' }).first()
+    await item.locator('[data-testid="connector-probe-one"]').click()
+
+    await expect
+      .poll(
+        async () =>
+          (await item
+            .locator('[data-testid="connector-probe-one-result"]')
+            .textContent()
+            .catch(() => '')) ?? '',
+        {
+          timeout: 40_000
+        }
+      )
+      .toContain('已连通')
+    expect(
+      await item.locator('[data-testid="connector-probe-one-result"]').textContent()
+    ).toContain('2 个工具')
+  }, 120_000)
+})

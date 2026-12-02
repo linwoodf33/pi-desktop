@@ -8,6 +8,7 @@ import {
 } from '../../../shared/contracts/mcp'
 import type {
   McpCatalogView,
+  McpProbeOneResult,
   McpProbeResult,
   McpServerView,
   McpTransportInput,
@@ -147,6 +148,9 @@ export function ConnectorsPanel({ cwd, target, onClose }: ConnectorsPanelProps):
   const [confirming, setConfirming] = useState<string | undefined>(undefined)
   const [probe, setProbe] = useState<McpProbeResult | undefined>(undefined)
   const [probeError, setProbeError] = useState<string | undefined>(undefined)
+  /** 单台探测：按 `scope:name` 存结果，避免"点一台刷新全部" */
+  const [oneResults, setOneResults] = useState<Record<string, McpProbeOneResult | undefined>>({})
+  const [probingOne, setProbingOne] = useState<string | undefined>(undefined)
   /** 写盘后自增触发重读（effect 只依赖外部事实，不依赖函数身份） */
   const [reloadToken, setReloadToken] = useState(0)
 
@@ -264,6 +268,39 @@ export function ConnectorsPanel({ cwd, target, onClose }: ConnectorsPanelProps):
     setBusy(false)
     if (result.ok) setProbe(result.data)
     else setProbeError(result.error.message)
+  }
+
+  /**
+   * 只测一台。
+   *
+   * 走 `mcp:probeOne`：主进程直接和该服务器握手，不会拉起其它服务器（`pi mcp list` 做不到这点）。
+   */
+  const probeOne = async (server: McpServerView): Promise<void> => {
+    const api = getApi()
+    if (api === undefined) return
+    const key = `${server.scope}:${server.name}`
+    setProbingOne(key)
+    setOneResults((prev) => ({ ...prev, [key]: undefined }))
+    const result = await api.mcp.probeOne({
+      ...refOf(target?.sessionKey, target?.sessionFile),
+      name: server.name
+    })
+    setProbingOne(undefined)
+    setOneResults((prev) => ({
+      ...prev,
+      [key]:
+        result.ok === true
+          ? result.data
+          : {
+              name: server.name,
+              kind: server.transport?.kind === 'http' ? 'http' : 'stdio',
+              state: 'failed',
+              toolCount: 0,
+              tools: [],
+              error: result.error.message,
+              elapsedMs: 0
+            }
+    }))
   }
 
   const servers = view?.servers ?? []
@@ -397,6 +434,9 @@ export function ConnectorsPanel({ cwd, target, onClose }: ConnectorsPanelProps):
                   setForm(formFromServer(server))
                 }}
                 onRemove={removeServer}
+                onProbeOne={probeOne}
+                oneResults={oneResults}
+                probingKey={probingOne}
               />
               <ServerGroup
                 title="当前工作区"
@@ -411,6 +451,9 @@ export function ConnectorsPanel({ cwd, target, onClose }: ConnectorsPanelProps):
                   setForm(formFromServer(server))
                 }}
                 onRemove={removeServer}
+                onProbeOne={probeOne}
+                oneResults={oneResults}
+                probingKey={probingOne}
               />
             </>
           )}
@@ -505,6 +548,9 @@ function ServerGroup(props: {
   onToggle: (server: McpServerView, enabled: boolean) => Promise<void>
   onEdit: (server: McpServerView) => void
   onRemove: (server: McpServerView) => Promise<void>
+  onProbeOne: (server: McpServerView) => Promise<void>
+  oneResults: Record<string, McpProbeOneResult | undefined>
+  probingKey: string | undefined
 }): React.JSX.Element | null {
   const { items } = props
   if (items.length === 0) return null
@@ -556,6 +602,39 @@ function ServerGroup(props: {
               {server.timeout === undefined ? null : (
                 <p className="connectors__meta">超时 {server.timeout}s</p>
               )}
+              {(() => {
+                const one = props.oneResults[key]
+                const probing = props.probingKey === key
+                return (
+                  <div className="connectors__one-probe">
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--small"
+                      data-testid="connector-probe-one"
+                      disabled={props.busy || probing || server.invalidReason !== undefined}
+                      onClick={() => {
+                        void props.onProbeOne(server)
+                      }}
+                    >
+                      {probing ? '测试中…' : '测试这一台'}
+                    </button>
+                    {one === undefined ? null : (
+                      <span
+                        className={
+                          one.state === 'connected'
+                            ? 'connectors__one-probe-ok'
+                            : 'connectors__one-probe-bad'
+                        }
+                        data-testid="connector-probe-one-result"
+                      >
+                        {one.state === 'connected'
+                          ? `已连通（${String(one.toolCount)} 个工具，${String(Math.round(one.elapsedMs / 100) / 10)}s）`
+                          : `未连通：${one.error ?? '未知原因'}`}
+                      </span>
+                    )}
+                  </div>
+                )
+              })()}
               <div className="connectors__actions">
                 {server.invalidReason === undefined ? (
                   <button

@@ -10,7 +10,7 @@ import {
 } from 'node:fs'
 import { unlink } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -1056,4 +1056,49 @@ describe('A43 连接器（MCP）', () => {
     if (result.ok) return
     expect(result.error.code).toBe('PI_NOT_FOUND')
   })
+
+  it('mcp:probeOne 不存在的条目 → NOT_FOUND（不 spawn 任何进程）', async () => {
+    const result = await routerWithStore().dispatch(IPC_INVOKE_CHANNELS.mcpProbeOne, {
+      name: 'missing'
+    })
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error.code).toBe('NOT_FOUND')
+  })
+
+  it('mcp:probeOne 真的只和这一台握手：连上 → connected + 工具名', async () => {
+    // 用最小 MCP stdio 夹具当服务器；配置里只写它一台，另加一台「坏地址」的邻居
+    mkdirSync(agentDir, { recursive: true })
+    writeFileSync(
+      globalPath,
+      JSON.stringify(
+        {
+          mcpServers: {
+            mock: {
+              command: process.execPath,
+              args: [resolve(process.cwd(), 'tests/integration/fixtures/mock-mcp-server.mjs')]
+            },
+            neighbour: { url: 'http://127.0.0.1:9/mcp' }
+          }
+        },
+        null,
+        2
+      ),
+      'utf8'
+    )
+
+    const result = await routerWithStore().dispatch(IPC_INVOKE_CHANNELS.mcpProbeOne, {
+      name: 'mock'
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const data = result.data as { state: string; toolCount: number; tools: string[] }
+    expect(data.state).toBe('connected')
+    expect(data.toolCount).toBe(2)
+    expect(data.tools).toEqual(['alpha', 'beta'])
+    // 邻居没被启动（只测这一台的证据：坏地址的邻居不影响结论）
+    expect(JSON.stringify(data)).not.toContain('neighbour')
+  }, 20_000)
 })
