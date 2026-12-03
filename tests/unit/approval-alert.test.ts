@@ -52,11 +52,9 @@ function facts(overrides: Partial<WindowFacts> = {}): WindowFacts {
 describe('A45：审批提醒', () => {
   it('U1 classifyWindowPresence 顺序（最小化优先于 visible / focused）', () => {
     // 最小化：即使 focused=true / visible=false 也必须是 minimized
-    expect(
-      classifyWindowPresence(
-        facts({ minimized: true, visible: false, focused: true })
-      )
-    ).toBe('minimized')
+    expect(classifyWindowPresence(facts({ minimized: true, visible: false, focused: true }))).toBe(
+      'minimized'
+    )
     // 不可见（show:false 首帧 / 托盘）
     expect(classifyWindowPresence(facts({ visible: false }))).toBe('hidden')
     // 不存在 / 已销毁
@@ -119,9 +117,7 @@ describe('A45：审批提醒', () => {
   it('U6 全屏降级：去掉 restore/show/focus，只留 flash + notify', () => {
     const expected: readonly AlertAction[] = ['flash', 'notify']
     expect(
-      decideApprovalAlert(
-        input({ presence: 'minimized', mode: 'focus', selfFullScreen: true })
-      )
+      decideApprovalAlert(input({ presence: 'minimized', mode: 'focus', selfFullScreen: true }))
     ).toEqual(expected)
     // 只显示通知的档位不受影响
     expect(
