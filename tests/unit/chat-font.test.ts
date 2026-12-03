@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest'
 
+import type { AppConfigView } from '../../src/shared/contracts/types'
+
 import {
   CHAT_FONT_SIZE_IDS,
   CHAT_FONT_SIZES,
   DEFAULT_CHAT_FONT_SIZE,
   chatFontCssVars,
-  normalizeChatFontSize
+  normalizeChatFontSize,
+  type ChatFontSizeId
 } from '../../src/shared/contracts/chat-font'
+import { selectChatFontLevel } from '../../src/renderer/stores/appStore'
 
 /**
  * A44 对话字号注册表（U1–U3）。
@@ -45,5 +49,27 @@ describe('U3 chatFontCssVars', () => {
 
   it('undefined → 空表（不写变量，首帧由样式表兜底）', () => {
     expect(chatFontCssVars(undefined)).toEqual({})
+  })
+})
+
+/** A46：U4 —— 显示值唯一表达式（头部 / 设置页 / DOM 变量共用） */
+describe('U4 selectChatFontLevel', () => {
+  const configWith = (chatFontSize: ChatFontSizeId): AppConfigView =>
+    ({ chatFontSize }) as AppConfigView
+
+  it('预览优先于已保存值', () => {
+    expect(selectChatFontLevel({ chatFontPreview: 'large', config: configWith('small') })).toBe(
+      'large'
+    )
+  })
+
+  it('没有预览时用已保存值', () => {
+    expect(selectChatFontLevel({ chatFontPreview: undefined, config: configWith('small') })).toBe(
+      'small'
+    )
+  })
+
+  it('config 尚未到达时回落默认中档（不抛）', () => {
+    expect(selectChatFontLevel({ chatFontPreview: undefined, config: undefined })).toBe('medium')
   })
 })

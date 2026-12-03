@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { DEFAULT_CHAT_FONT_SIZE } from '../../../shared/contracts/chat-font'
+import { CHAT_FONT_SIZES, type ChatFontSizeId } from '../../../shared/contracts/chat-font'
 
 import {
   THINKING_LEVELS,
@@ -13,7 +13,7 @@ import type { ChatState } from '../../lib/reducer'
 import { installRevealHandler, type RevealTarget } from '../../lib/reveal-bridge'
 import { groupTimeline, isErrorGroup } from '../../lib/timeline'
 import type { VirtualTimelineControls } from '../../lib/use-virtual-timeline'
-import { useAppStore } from '../../stores/appStore'
+import { selectChatFontLevel, useAppStore } from '../../stores/appStore'
 import type { TaskItem } from '../../stores/sessionStore'
 import { Composer } from './Composer'
 import { Timeline } from './Timeline'
@@ -68,6 +68,8 @@ export interface ConversationProps {
   onSwitchAgent: (name: string | null) => void
   /** A41：手动压缩上下文 */
   onCompact: () => void
+  /** A46：切换对话正文字号档位（写预览 + 合流落盘都在 actions 里） */
+  onSetChatFont: (id: ChatFontSizeId) => void
 }
 
 export function Conversation({
@@ -95,7 +97,8 @@ export function Conversation({
   onFork,
   onSwitchModel,
   onSwitchAgent,
-  onCompact
+  onCompact,
+  onSetChatFont
 }: ConversationProps) {
   const empty = chat.messages.length === 0 && chat.streaming.length === 0
   const hasSession = task?.sessionKey !== undefined
@@ -111,9 +114,7 @@ export function Conversation({
    * 几何估算落后于真实内容 → 滚动位置抖动。带上档位后缀等于「换档即换一份缓存」
    * （已挂载轮次仍由 ResizeObserver 重测）。
    */
-  const savedChatFontSize = useAppStore((state) => state.config?.chatFontSize)
-  const chatFontPreview = useAppStore((state) => state.chatFontPreview)
-  const chatFontLevel = chatFontPreview ?? savedChatFontSize ?? DEFAULT_CHAT_FONT_SIZE
+  const chatFontLevel = useAppStore(selectChatFontLevel)
   const timelineCacheKey = `${task?.id ?? ''}#${chatFontLevel}`
 
   const compactionAvailable =
@@ -172,6 +173,7 @@ export function Conversation({
         <div className="pane__badges">
           {task === undefined ? null : (
             <>
+              <ChatFontQuick level={chatFontLevel} onSet={onSetChatFont} />
               <StatsBadges stats={stats} />
               {hasSession ? (
                 <ModelSwitcher
@@ -314,6 +316,45 @@ function highlightToolCall(toolCallId: string): void {
 function findToolCard(toolCallId: string): HTMLElement | null {
   const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-tool-call-id]'))
   return cards.find((node) => node.dataset.toolCallId === toolCallId) ?? null
+}
+
+/**
+ * A46：对话头部字号快捷档位（小 / 中 / 大）。
+ *
+ * 用三个原生 `<button aria-pressed>` 而不是 `radiogroup`：原生 Tab 即可完整操作，
+ * 不必手写 roving tabindex + 方向键状态机。当前档位常驻可见（aria-pressed 高亮）。
+ */
+function ChatFontQuick({
+  level,
+  onSet
+}: {
+  level: ChatFontSizeId
+  onSet: (id: ChatFontSizeId) => void
+}) {
+  return (
+    <div
+      className="chat-font-quick"
+      role="group"
+      aria-label="对话字体大小"
+      data-testid="chat-font-quick"
+    >
+      {CHAT_FONT_SIZES.map((size) => (
+        <button
+          key={size.id}
+          type="button"
+          className="chat-font-quick__btn"
+          data-testid={`chat-font-quick-${size.id}`}
+          aria-pressed={level === size.id}
+          title={`对话字体：${size.label}（${String(size.px)}px）`}
+          onClick={() => {
+            onSet(size.id)
+          }}
+        >
+          {size.label}
+        </button>
+      ))}
+    </div>
+  )
 }
 
 /** token / 成本 / 上下文用量（全部来自 pi，缺失显示「—」） */

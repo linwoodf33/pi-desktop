@@ -1,4 +1,5 @@
 import type { PiApi } from '../../shared/contracts/api'
+import type { ChatFontSizeId } from '../../shared/contracts/chat-font'
 import type { IpcError } from '../../shared/contracts/result'
 import type { ConfigUpdateInput } from '../../shared/contracts/schemas'
 import type {
@@ -10,8 +11,9 @@ import type {
 } from '../../shared/contracts/types'
 
 import { getApi } from './client'
+import { createChatFontSaveQueue } from './chat-font-save'
 import { formatTokens } from './format'
-import { useAppStore } from '../stores/appStore'
+import { selectChatFontLevel, useAppStore } from '../stores/appStore'
 import { useRunStore } from '../stores/runStore'
 import { useSessionStore, liveTaskId, type TaskItem } from '../stores/sessionStore'
 
@@ -250,6 +252,20 @@ export async function loadModels(deps: ActionDeps = {}): Promise<ModelInfo[]> {
 }
 
 /**
+ * 会话变为可用后，确保模型列表已加载。
+ *
+ * 为什么需要：`model:list` 原本只在「新建任务」弹层里按需拉取（`App.openDialog`）。
+ * 走「继续对话」恢复历史会话时，header 的模型下拉只有「（未选择）」——
+ * 用户得先点一次「新建任务」才能选模型，看起来像模型列表丢了。
+ *
+ * 只在列表为空时拉取：已有数据不重复请求（模型管理弹层有自己的刷新入口）。
+ */
+function ensureModelsLoaded(deps: ActionDeps): void {
+  if (useSessionStore.getState().models.length > 0) return
+  void loadModels(deps)
+}
+
+/**
  * 会话内切换模型 / 推理档位（§8.1 M4）。
  *
  * - 切换中拒绝重复提交（`switching`）；
@@ -420,6 +436,8 @@ export async function continueConversation(deps: ActionDeps = {}): Promise<void>
     return
   }
   useSessionStore.getState().attachSessionKey(task.id, resumed.data.sessionKey)
+  // 恢复后立刻可用「切换模型」：模型列表按需补拉（首次进入应用时它还没被加载过）
+  ensureModelsLoaded(deps)
   await syncTaskState(task.id, deps)
 }
 
@@ -528,10 +546,20 @@ export async function forkTask(entryId: string, deps: ActionDeps = {}): Promise<
   }
 }
 
+/**
+ * A46：保存偏好的可选项。
+ *
+ * `silent` 用于「连点即落盘」的快捷控件：每次点击都弹一条「设置已保存」会刷屏，
+ * 而快捷控件的反馈本来就在界面上（字号已变）。默认仍提示，设置页既有行为不变。
+ */
+export interface SaveSettingsOptions extends ActionDeps {
+  silent?: boolean
+}
+
 /** 保存偏好（ConfigStore）并回写当前视图 */
 export async function saveSettings(
   patch: ConfigUpdateInput,
-  deps: ActionDeps = {}
+  deps: SaveSettingsOptions = {}
 ): Promise<AppConfigView | undefined> {
   const api = resolveApi(deps)
   if (api === undefined) return undefined
@@ -541,8 +569,41 @@ export async function saveSettings(
     return undefined
   }
   useAppStore.getState().setConfig(result.data)
-  useRunStore.getState().pushBanner({ level: 'info', message: '设置已保存' })
+  if (deps.silent !== true) {
+    useRunStore.getState().pushBanner({ level: 'info', message: '设置已保存' })
+  }
   return result.data
+}
+
+/**
+ * A46：头部快捷档位的「合流落盘」队列（模块级 = 跨点击共享）。
+ *
+ * 写入器故意读模块级 `chatFontDeps`：生产环境它一直是 `{}`（走 `getApi()`），
+ * 单测用 `saveChatFontSize(id, { api })` 注入假实现。写成功 / 失败后，只要预览
+ * 仍是这次写的档位，就交回 `config`（成功=已落定；失败=回滚到最后持久化值）。
+ */
+let chatFontDeps: ActionDeps = {}
+
+const chatFontQueue = createChatFontSaveQueue<ChatFontSizeId>(async (id) => {
+  const saved = await saveSettings({ chatFontSize: id }, { ...chatFontDeps, silent: true })
+  const state = useAppStore.getState()
+  if (state.chatFontPreview === id) state.setChatFontPreview(undefined)
+  return saved !== undefined
+})
+
+/**
+ * A46：点头部快捷档位 = 乐观生效 + 后台落盘 + 失败回滚。
+ *
+ * - 已是当前档位 → 零 IPC（同值 no-op）；
+ * - 否则先写预览（同一 tick 改 CSS 变量），再交给合流队列；
+ * - header 是「立即生效」语义，面板是「预览 + 保存」语义；冲突时以最后一次明确点击为准。
+ */
+export async function saveChatFontSize(id: ChatFontSizeId, deps: ActionDeps = {}): Promise<void> {
+  const state = useAppStore.getState()
+  if (selectChatFontLevel(state) === id) return
+  chatFontDeps = deps
+  state.setChatFontPreview(id)
+  await chatFontQueue.request(id)
 }
 
 /**
@@ -594,6 +655,8 @@ export async function sendMessage(text: string, options: SendMessageOptions = {}
     }
     sessionKey = resumed.data.sessionKey
     useSessionStore.getState().attachSessionKey(task.id, sessionKey)
+    // 同上：历史任务首次发送会自动 resume，此后模型下拉必须可用
+    ensureModelsLoaded(options)
   }
 
   const result = await api.session.prompt({

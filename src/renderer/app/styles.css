@@ -3235,3 +3235,48 @@ kbd {
   color: var(--text);
   font-size: 12px;
 }
+
+/* A46：对话头部字号快捷档位（小 / 中 / 大）。只新增规则，不改 .pane__header / .badge */
+.chat-font-quick {
+  display: inline-flex;
+  flex: 0 0 auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.chat-font-quick__btn {
+  padding: 2px 6px;
+  font-size: 11px;
+  line-height: 16px;
+  border: 0;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.chat-font-quick__btn + .chat-font-quick__btn {
+  border-left: 1px solid var(--border);
+}
+
+.chat-font-quick__btn:hover {
+  color: var(--text);
+}
+
+.chat-font-quick__btn[aria-pressed='true'] {
+  color: var(--text);
+  background: var(--accent-dim);
+}
+
+.chat-font-quick__btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* ≤1100：头部徽标已超宽（现状缺陷），隐藏控件避免加剧；设置页仍可切档 */
+@media (max-width: 1100px) {
+  .chat-font-quick {
+    display: none;
+  }
+}

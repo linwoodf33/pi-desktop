@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 
-import type { ChatFontSizeId } from '../../shared/contracts/chat-font'
+import { DEFAULT_CHAT_FONT_SIZE, type ChatFontSizeId } from '../../shared/contracts/chat-font'
 import type { AppConfigView, BootState, PiSelfCheckStatus } from '../../shared/contracts/types'
 import type { PiApi } from '../../shared/contracts/api'
 import type { Result } from '../../shared/contracts/result'
@@ -122,3 +122,15 @@ export function createAppStore(probe: () => Promise<BridgeStatus> = () => runBri
 }
 
 export const useAppStore = createAppStore()
+
+/**
+ * A46：对话字号档位的唯一表达式。
+ *
+ * 头部快捷控件、设置页下拉、`--chat-font-size` 的写入来源（App）共用它，
+ * 避免同一表达式写四份后漂移。优先级：未保存预览 > 已保存配置 > 默认中档。
+ */
+export function selectChatFontLevel(
+  state: Pick<AppStore, 'chatFontPreview' | 'config'>
+): ChatFontSizeId {
+  return state.chatFontPreview ?? state.config?.chatFontSize ?? DEFAULT_CHAT_FONT_SIZE
+}

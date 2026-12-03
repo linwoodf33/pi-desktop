@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -248,5 +248,238 @@ describe('A44：对话区字体大小', () => {
     )
     await openSettings()
     expect(await page.locator('[data-testid="settings-chat-font-size"]').inputValue()).toBe('small')
+  })
+})
+
+/**
+ * A46：头部快捷档位（Q1–Q7）。
+ *
+ * 顺序说明：mock pi 不把普通回复写进会话 JSONL（只有失败尝试会写），所以窗口重载后
+ * 任务列表会清空、头部控件随之消失。为此本组用 `beforeAll` 自建一个任务，并把需要
+ * 「重载后仍生效」的断言（Q3）放到最后；Q5 的「已落盘」直接读 config.json 验证。
+ */
+describe('A46：头部快捷档位', () => {
+  beforeAll(async () => {
+    await closeSettings()
+    await page.click('[data-testid="new-task-button"]')
+    await page.waitForSelector('[data-testid="new-task-dialog"]', { timeout: 20_000 })
+    await page.click('[data-testid="new-task-pick-directory"]')
+    await waitUntil(
+      async () => (await page.inputValue('[data-testid="new-task-cwd"]')) === workDir,
+      10_000
+    )
+    await page.click('[data-testid="new-task-submit"]')
+    await page.waitForSelector('[data-testid="task-item"]', { timeout: 30_000 })
+
+    await page.fill('.composer__input', '量一下快捷档位')
+    await page.click('[data-testid="send-button"]')
+    await page.waitForSelector('[data-testid="msg-assistant"] .md h1', { timeout: 30_000 })
+    await waitUntil(
+      async () => (await page.textContent('[data-testid="composer-state"]')) === '空闲',
+      60_000
+    )
+
+    // 统一初始档位为中档（上一组把已保存值留在了 small）
+    await page.click('[data-testid="chat-font-quick-medium"]')
+    await page.waitForFunction(
+      () => document.documentElement.style.getPropertyValue('--chat-font-size') === '13px',
+      undefined,
+      { timeout: 20_000 }
+    )
+  }, 240_000)
+
+  it('Q1 控件存在与可访问性：分组语义、三档文案、title 含 px、恰好一个 aria-pressed', async () => {
+    const quick = page.locator('[data-testid="chat-font-quick"]')
+    expect(await quick.isVisible()).toBe(true)
+    expect(await quick.getAttribute('role')).toBe('group')
+    expect(await quick.getAttribute('aria-label')).toBe('对话字体大小')
+
+    const labels = await quick
+      .locator('button')
+      .evaluateAll((nodes) => nodes.map((node) => node.textContent))
+    expect(labels).toEqual(['小', '中', '大'])
+
+    for (const id of ['small', 'medium', 'large'] as const) {
+      const title = await page
+        .locator(`[data-testid="chat-font-quick-${id}"]`)
+        .getAttribute('title')
+      expect(title).toContain('px')
+    }
+
+    const pressed = await page
+      .locator('[data-testid^="chat-font-quick-"][aria-pressed="true"]')
+      .evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).dataset.testid))
+    expect(pressed).toEqual(['chat-font-quick-medium'])
+  })
+
+  it('Q2 一次点击生效：large → 正文 15px / md h1 16.15 / 角色标签仍 11', async () => {
+    await page.click('[data-testid="chat-font-quick-large"]')
+    await page.waitForFunction(
+      () => document.documentElement.style.getPropertyValue('--chat-font-size') === '15px',
+      undefined,
+      { timeout: 20_000 }
+    )
+    expect(await fontSize('.pane--chat .msg__body')).toBe(15)
+    expect(await fontSize('.pane--chat .md h1')).toBeCloseTo(16.15, 1)
+    expect(await fontSize('.pane--chat .msg__role')).toBe(11)
+    expect(
+      await page.locator('[data-testid="chat-font-quick-large"]').getAttribute('aria-pressed')
+    ).toBe('true')
+    expect(
+      await page.locator('[data-testid="chat-font-quick-medium"]').getAttribute('aria-pressed')
+    ).toBe('false')
+  })
+
+  it('Q4 双向同步：头部 → 设置页；设置页预览 → 头部', async () => {
+    await page.click('[data-testid="chat-font-quick-small"]')
+    await page.waitForFunction(
+      () => document.documentElement.style.getPropertyValue('--chat-font-size') === '12px',
+      undefined,
+      { timeout: 20_000 }
+    )
+    await openSettings()
+    expect(await page.locator('[data-testid="settings-chat-font-size"]').inputValue()).toBe('small')
+
+    await page.selectOption('[data-testid="settings-chat-font-size"]', 'large')
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-testid="chat-font-quick-large"]')
+          ?.getAttribute('aria-pressed') === 'true',
+      undefined,
+      { timeout: 20_000 }
+    )
+
+    await page.click('[data-testid="settings-save"]')
+    await page.waitForSelector('[data-testid="error-banner"]', { timeout: 20_000 })
+    await closeSettings()
+    expect(
+      await page.locator('[data-testid="chat-font-quick-large"]').getAttribute('aria-pressed')
+    ).toBe('true')
+  })
+
+  it('Q5 连点竞态：small → large → small 后界面 12px，且磁盘值 = 12px', async () => {
+    await page.click('[data-testid="chat-font-quick-small"]')
+    await page.click('[data-testid="chat-font-quick-large"]')
+    await page.click('[data-testid="chat-font-quick-small"]')
+    await page.waitForFunction(
+      () => document.documentElement.style.getPropertyValue('--chat-font-size') === '12px',
+      undefined,
+      { timeout: 20_000 }
+    )
+    // 落盘是异步的：轮询磁盘直到值出现，避免固定 sleep 在慢机上假红
+    const configPath = join(tempRoot, 'userdata', 'config.json')
+    await expect
+      .poll(
+        async () => {
+          try {
+            const raw = await readFile(configPath, 'utf8')
+            return (JSON.parse(raw) as { config?: { chatFontSize?: string } }).config?.chatFontSize
+          } catch {
+            return undefined
+          }
+        },
+        { timeout: 10_000 }
+      )
+      .toBe('small')
+  })
+
+  it('Q6 窄窗：1280 不溢出且组宽 ≤80px；1024 隐藏', async () => {
+    const quick = page.locator('[data-testid="chat-font-quick"]')
+    // 改窗口尺寸是异步的（合成器 + 布局各一拍），固定 sleep 在负载高的 CI 上会假红：
+    // 统一先等 viewport 真的变成目标宽度，再断言布局
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 800)
+    })
+    // innerWidth 与 setContentSize 会差 1px（窗口边框/滚动条），断言区间而不是精确值
+    await expect
+      .poll(
+        async () => {
+          const width = await page.evaluate(() => window.innerWidth)
+          return width >= 1270 && width <= 1295
+        },
+        { timeout: 10_000 }
+      )
+      .toBe(true)
+    expect(await quick.isVisible()).toBe(true)
+    const box = await quick.boundingBox()
+    // 三栏各有一个 .pane__header（左任务 / 中对话 / 右产物），必须限定到对话栏
+    const headerRight = await page
+      .locator('.pane--chat .pane__header')
+      .evaluate((element) => element.getBoundingClientRect().right)
+    expect(box).not.toBeNull()
+    if (box !== null) {
+      expect(box.x + box.width).toBeLessThanOrEqual(headerRight + 0.5)
+      expect(box.width).toBeLessThanOrEqual(80)
+    }
+
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows()[0]?.setContentSize(1024, 768)
+    })
+    await expect
+      .poll(
+        async () => {
+          const width = await page.evaluate(() => window.innerWidth)
+          return width <= 1100
+        },
+        { timeout: 10_000 }
+      )
+      .toBe(true)
+    // 断点是 1100：<=1100 时控件整组 display:none（设置面板路径仍然可用）
+    await expect.poll(async () => quick.isVisible(), { timeout: 10_000 }).toBe(false)
+    expect(await quick.evaluate((element) => getComputedStyle(element).display)).toBe('none')
+
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900)
+    })
+    await expect
+      .poll(
+        async () => {
+          const width = await page.evaluate(() => window.innerWidth)
+          return width >= 1400
+        },
+        { timeout: 10_000 }
+      )
+      .toBe(true)
+  })
+
+  it('Q7 底部切档无感：不出现「回到底部」，最后一条消息仍在视口内', async () => {
+    await page.click('[data-testid="chat-font-quick-medium"]')
+    await page.waitForFunction(
+      () => document.documentElement.style.getPropertyValue('--chat-font-size') === '13px',
+      undefined,
+      { timeout: 20_000 }
+    )
+    await page.waitForTimeout(300)
+    expect(await page.locator('[data-testid="scroll-to-bottom"]').count()).toBe(0)
+
+    const lastBox = await page.locator('[data-testid="msg-assistant"]').last().boundingBox()
+    const scrollBox = await page.locator('[data-testid="conversation-scroll"]').boundingBox()
+    expect(lastBox).not.toBeNull()
+    expect(scrollBox).not.toBeNull()
+    if (lastBox !== null && scrollBox !== null) {
+      expect(lastBox.y).toBeLessThan(scrollBox.y + scrollBox.height)
+      expect(lastBox.y + lastBox.height).toBeGreaterThan(scrollBox.y)
+    }
+  })
+
+  it('Q3 点一下即持久化：large 后重载，仍是 15px，设置页显示 large', async () => {
+    await page.click('[data-testid="chat-font-quick-large"]')
+    await page.waitForFunction(
+      () => document.documentElement.style.getPropertyValue('--chat-font-size') === '15px',
+      undefined,
+      { timeout: 20_000 }
+    )
+    await page.waitForTimeout(600)
+
+    await page.reload()
+    await page.waitForSelector('[data-testid="bridge-status"]', { timeout: 60_000 })
+    await page.waitForFunction(
+      () => document.documentElement.style.getPropertyValue('--chat-font-size') === '15px',
+      undefined,
+      { timeout: 30_000 }
+    )
+    await openSettings()
+    expect(await page.locator('[data-testid="settings-chat-font-size"]').inputValue()).toBe('large')
   })
 })

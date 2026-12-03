@@ -15,7 +15,7 @@ import {
   APPROVAL_ALERT_MODES
 } from '../../../shared/contracts/approval-alert'
 import { CHAT_FONT_SIZES } from '../../../shared/contracts/chat-font'
-import { useAppStore } from '../../stores/appStore'
+import { selectChatFontLevel, useAppStore } from '../../stores/appStore'
 
 /**
  * Settings（§5.5 features/settings，M4 完整版）：
@@ -83,8 +83,7 @@ export function SettingsPanel({ config, piStatus }: SettingsPanelProps) {
    * 存草稿会让「切档 → 不保存 → 关闭面板」之后草稿残留，重新展开时显示与生效值和而不同
    * （面板关闭只是 display:none，组件不卸载，草稿不会自己回到已保存值）。
    */
-  const chatFontPreview = useAppStore((state) => state.chatFontPreview)
-  const chatFontSize = chatFontPreview ?? config.chatFontSize
+  const chatFontSize = useAppStore(selectChatFontLevel)
   /**
    * A45：审批提醒档位。
    *
@@ -320,7 +319,9 @@ export function SettingsPanel({ config, piStatus }: SettingsPanelProps) {
                 </option>
               ))}
             </select>
-            <span className="settings__note">只影响对话正文；切换即时预览，点保存后记住</span>
+            <span className="settings__note">
+              只影响对话正文；切换即时预览，点保存后记住；也可在对话头部一键切换
+            </span>
           </dd>
         </div>
         <div className="settings__row">

@@ -277,6 +277,36 @@ describe('E5 重开窗口（渲染进程重载）后任务列表仍在、历史�
     expect(await page.isVisible('[data-testid="continue-conversation"]')).toBe(true)
     expect(await page.isVisible('[data-testid="error-banner"]')).toBe(false)
   })
+
+  it('继续对话后模型下拉立即可用（renderer 重载后模型列表是空的）', async () => {
+    // 回归：`model:list` 原来只在「新建任务」弹层里按需拉取，走「继续对话」时下拉只有
+    // 「（未选择）」，用户得先点一次「新建任务」才能选模型。
+    // 重载 renderer 会让 sessionStore 的 models 清空，正好复现「刚启动」的初始状态。
+    await page.reload()
+    await page.waitForSelector('[data-testid="bridge-status"]', { timeout: 30_000 })
+    await page.waitForSelector('[data-testid="task-list"]', { timeout: 20_000 })
+
+    const item = page.locator('[data-testid="task-item"]').filter({ hasText: '历史任务的问题' })
+    await expect.poll(async () => item.count(), { timeout: 20_000 }).toBeGreaterThan(0)
+    await item.first().click()
+
+    // 恢复前：历史任务没有活会话 → 模型切换控件不渲染
+    expect(await page.locator('[data-testid="model-switch"]').count()).toBe(0)
+
+    await page.click('[data-testid="continue-conversation"]')
+    await page.waitForSelector('[data-testid="model-switch"]', { timeout: 30_000 })
+
+    // 恢复后必须自动补拉模型列表：下拉里除了「（未选择）」还应有 mock pi 的模型
+    await expect
+      .poll(async () => page.locator('[data-testid="model-switch-model"] option').count(), {
+        timeout: 20_000
+      })
+      .toBeGreaterThan(1)
+    const values = await page
+      .locator('[data-testid="model-switch-model"] option')
+      .evaluateAll((nodes) => nodes.map((node) => (node as HTMLOptionElement).value))
+    expect(values).toContain('mock/mock-model')
+  })
 })
 
 /**

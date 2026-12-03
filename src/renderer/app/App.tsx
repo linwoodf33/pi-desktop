@@ -28,6 +28,7 @@ import {
   loadModels,
   loadTasks,
   locatePi,
+  saveChatFontSize,
   selectTask,
   sendMessage,
   switchAgent,
@@ -37,7 +38,7 @@ import { getApi, subscribeEvents } from '../lib/client'
 import { initialChatState } from '../lib/reducer'
 import { useAppliedChatFont } from '../lib/chat-font'
 import { useAppliedTheme } from '../lib/theme'
-import { useAppStore } from '../stores/appStore'
+import { selectChatFontLevel, useAppStore } from '../stores/appStore'
 import { useArtifactStore } from '../stores/artifactStore'
 import { useRunStore } from '../stores/runStore'
 import { useSessionStore } from '../stores/sessionStore'
@@ -85,11 +86,11 @@ export function App() {
   const config = useAppStore((state) => state.config)
 
   // 主题在 config 到达后立即生效（首帧用样式表里的默认暗色兜底）
-  // A44：设置页里未保存的字号预览（关闭面板时清空，回到已保存档位）
-  const chatFontPreview = useAppStore((state) => state.chatFontPreview)
+  // A46：字号档位与设置页下拉、头部快捷控件共用同一个选择器（单一真源）
+  const chatFontLevel = useAppStore(selectChatFontLevel)
   useAppliedTheme(config?.theme)
-  // 对话正文字号同理：预览优先，其次已保存配置；首帧由 :root 的 13px 兜底
-  useAppliedChatFont(chatFontPreview ?? config?.chatFontSize)
+  // 对话正文字号同理：预览优先，其次已保存配置；首个 render 写 13px = 样式表默认值，无闪变
+  useAppliedChatFont(chatFontLevel)
 
   /**
    * A20：窗口级拖放兜底。
@@ -386,6 +387,9 @@ export function App() {
           }}
           onCompact={() => {
             void compactContext()
+          }}
+          onSetChatFont={(id) => {
+            void saveChatFontSize(id)
           }}
         />
 

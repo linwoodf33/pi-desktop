@@ -25,6 +25,7 @@ import {
   loadTasks,
   locatePi,
   newTask,
+  saveChatFontSize,
   saveSettings,
   selectTask,
   sendMessage,
@@ -283,7 +284,9 @@ function resetStores(): void {
     selectedId: undefined,
     chats: {},
     bySessionKey: {},
-    truncated: {}
+    truncated: {},
+    // models 是全局共享的 `model:list` 缓存：不重置会串到下一个用例
+    models: []
   })
   useRunStore.setState({
     phases: {},
@@ -453,6 +456,19 @@ describe('发送消息（§6.2）', () => {
     expect(methods.indexOf('session.resume')).toBeLessThan(methods.indexOf('session.prompt'))
     const promptCall = fake.calls.find((call) => call.method === 'session.prompt')
     expect(promptCall?.input).toMatchObject({ sessionKey: 's-resumed' })
+  })
+
+  it('历史任务首次发送（自动 resume）后也加载模型列表', async () => {
+    const fake = createFakeApi({
+      list: { ok: true, data: { items: [summary()] } },
+      modelList: { ok: true, data: [{ id: 'claude', provider: 'anthropic' }] }
+    })
+    await loadTasks({ api: fake.api })
+
+    await sendMessage('继续', { api: fake.api })
+
+    expect(fake.calls.filter((call) => call.method === 'model.list')).toHaveLength(1)
+    expect(useSessionStore.getState().models).toEqual([{ id: 'claude', provider: 'anthropic' }])
   })
 
   it('运行中发送带 streamingBehavior=followUp（§7 约束 5）', async () => {
@@ -717,6 +733,45 @@ describe('M4：恢复与分叉', () => {
     expect(task?.kind).toBe('live')
     // 可结束的直接证据：有 live 通道
     expect(useSessionStore.getState().taskIdForSession('s-resumed')).toBe('hist-1')
+  })
+
+  it('「继续对话」后自动加载模型列表（否则 header 的模型下拉是空的）', async () => {
+    const fake = createFakeApi({
+      list: { ok: true, data: { items: [summary({ id: 'hist-1' })] } },
+      history: {
+        ok: true,
+        data: { records: [], truncated: false, messageCount: 0, totalRecords: 0 }
+      },
+      modelList: {
+        ok: true,
+        data: [{ id: 'claude', provider: 'anthropic', name: 'Claude' }]
+      }
+    })
+    await loadTasks({ api: fake.api })
+    expect(useSessionStore.getState().models).toEqual([])
+
+    await continueConversation({ api: fake.api })
+
+    expect(fake.calls.filter((call) => call.method === 'model.list')).toHaveLength(1)
+    expect(useSessionStore.getState().models).toEqual([
+      { id: 'claude', provider: 'anthropic', name: 'Claude' }
+    ])
+  })
+
+  it('已有模型列表时「继续对话」不重复拉取', async () => {
+    const fake = createFakeApi({
+      list: { ok: true, data: { items: [summary({ id: 'hist-1' })] } },
+      history: {
+        ok: true,
+        data: { records: [], truncated: false, messageCount: 0, totalRecords: 0 }
+      }
+    })
+    await loadTasks({ api: fake.api })
+    useSessionStore.getState().setModels([{ id: 'claude', provider: 'anthropic' }])
+
+    await continueConversation({ api: fake.api })
+
+    expect(fake.calls.some((call) => call.method === 'model.list')).toBe(false)
   })
 
   it('分叉：原任务降级为只读回放，新任务接管新 sessionKey', async () => {
@@ -1437,5 +1492,64 @@ describe('A41：手动压缩上下文（session:compact）', () => {
     const banner = useRunStore.getState().banners[0]
     expect(banner?.level).toBe('warn')
     expect(banner?.message).toContain('压缩超时')
+  })
+})
+
+describe('A46：头部快捷字号（saveChatFontSize）', () => {
+  it('U7 成功：乐观写预览，落盘后清空预览并回写 config，且不弹「设置已保存」', async () => {
+    const fake = createFakeApi({
+      configUpdate: { ok: true, data: { ...BOOT_CONFIG, chatFontSize: 'large' } }
+    })
+    useAppStore.getState().setConfig(BOOT_CONFIG)
+    useAppStore.getState().setChatFontPreview(undefined)
+
+    const pending = saveChatFontSize('large', { api: fake.api })
+    // 同步阶段就已经生效（不等 IPC 返回）
+    expect(useAppStore.getState().chatFontPreview).toBe('large')
+    await pending
+
+    expect(fake.calls.find((call) => call.method === 'config.update')?.input).toEqual({
+      chatFontSize: 'large'
+    })
+    expect(useAppStore.getState().chatFontPreview).toBeUndefined()
+    expect(useAppStore.getState().config?.chatFontSize).toBe('large')
+    expect(useRunStore.getState().banners.some((item) => item.message === '设置已保存')).toBe(false)
+  })
+
+  it('U8 失败：预览回滚清空、config 不变、错误条带错误码', async () => {
+    const fake = createFakeApi({
+      configUpdate: { ok: false, error: { code: 'VALIDATION', message: '配置校验失败' } }
+    })
+    useAppStore.getState().setConfig(BOOT_CONFIG)
+    useAppStore.getState().setChatFontPreview(undefined)
+
+    const pending = saveChatFontSize('large', { api: fake.api })
+    expect(useAppStore.getState().chatFontPreview).toBe('large')
+    await pending
+
+    expect(useAppStore.getState().chatFontPreview).toBeUndefined()
+    expect(useAppStore.getState().config?.chatFontSize).toBe('medium')
+    expect(useRunStore.getState().banners[0]?.message).toContain('VALIDATION')
+  })
+
+  it('U9 silent：默认仍弹「设置已保存」，silent 不弹', async () => {
+    const fake = createFakeApi()
+    await saveSettings({ chatFontSize: 'small' }, { api: fake.api })
+    expect(useRunStore.getState().banners[0]?.message).toBe('设置已保存')
+
+    useRunStore.setState({ banners: [] })
+    await saveSettings({ chatFontSize: 'small' }, { api: fake.api, silent: true })
+    expect(useRunStore.getState().banners).toHaveLength(0)
+  })
+
+  it('U10 同值 no-op：不发 IPC、不改预览', async () => {
+    const fake = createFakeApi()
+    useAppStore.getState().setConfig({ ...BOOT_CONFIG, chatFontSize: 'small' })
+    useAppStore.getState().setChatFontPreview(undefined)
+
+    await saveChatFontSize('small', { api: fake.api })
+
+    expect(fake.calls.some((call) => call.method === 'config.update')).toBe(false)
+    expect(useAppStore.getState().chatFontPreview).toBeUndefined()
   })
 })
