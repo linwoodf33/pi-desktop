@@ -278,7 +278,12 @@ describe('A45 跨任务可见性（独立实例：每个用例都从干净状态
   let crossB = ''
 
   beforeAll(async () => {
-    h = await launch({ MOCK_PI_APPROVAL_DELAY_MS: '0', MOCK_PI_APPROVAL_TIMEOUT_MS: '30000' })
+    /*
+     * 审批延迟 3s 是**为了确定性**：E7 需要在审批到达之前完成「切回任务 A」。
+     * 延迟设 0 时两者是竞态 —— 审批先到就会渲染模态弹窗（aria-modal），
+     * 遮罩会挡住侧栏的任务行点击，CI 上（慢机）因此稳定失败。
+     */
+    h = await launch({ MOCK_PI_APPROVAL_DELAY_MS: '3000', MOCK_PI_APPROVAL_TIMEOUT_MS: '30000' })
   }, 120_000)
 
   afterAll(async () => {
@@ -295,12 +300,21 @@ describe('A45 跨任务可见性（独立实例：每个用例都从干净状态
     await createTask(h)
 
     // 在 B 里发消息后立刻切回 A：这才是真实场景 —— 审批发生在**没被选中的任务**上，
-    // 弹窗从来不会出现（这个实例 `MOCK_PI_APPROVAL_DELAY_MS=0`，切换与审批谁先到都有可能，
-    // 但两种时序的最终态一致：B 的 pending 存在、当前选中 A、跳到条出现）
+    // 弹窗从来不会出现（夹具延迟 3s，保证切换先完成）
     await send(h, 'B 任务')
     crossA = idsAfterFirst[0] ?? ''
     expect(crossA.length).toBeGreaterThan(0)
     await h.page.click(`[data-testid="task-item"][data-task-id="${crossA}"]`)
+    // 切换必须真的完成：否则后面会误判成「弹窗该出现却没出现」
+    await expect
+      .poll(
+        async () =>
+          h.page
+            .locator(`[data-testid="task-item"][data-task-id="${crossA}"]`)
+            .evaluate((el) => el.classList.contains('task-item--active')),
+        { timeout: 10_000 }
+      )
+      .toBe(true)
 
     const allIds = await h.page.$$eval('[data-testid="task-item"]', (items) =>
       items.map((item) => item.getAttribute('data-task-id') ?? '')
