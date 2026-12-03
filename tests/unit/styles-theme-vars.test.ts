@@ -72,7 +72,8 @@ describe('styles.css 不得硬编码颜色', () => {
     // 直接扫 `--\w+` 会把类名当成变量名
     const vars = new Set((css.match(/var\((--[a-z][\w-]*)/g) ?? []).map((hit) => hit.slice(4)))
     // 非颜色变量 + 与主题无关的遮罩层
-    const exempt = new Set(['--mono', '--sans', '--scrim'])
+    // A44：字号档位变量由 chat-font 注册表提供，不是主题色
+    const exempt = new Set(['--mono', '--sans', '--scrim', '--chat-font-size'])
     const paletteKeys = [
       '--bg',
       '--bg-panel',

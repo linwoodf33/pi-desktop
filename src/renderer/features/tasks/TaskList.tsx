@@ -26,6 +26,11 @@ export interface TaskListProps {
   phases?: Record<string, RunPhase>
   /** A39：删除本地会话文件（移到回收站）。返回是否成功 */
   onDeleteTask?: (taskId: string) => Promise<boolean>
+  /**
+   * A45：按任务汇总的未决审批数（来自 `permissionStore`）。
+   * 可选：既有调用点（单测 / 故事）不必改动。
+   */
+  approvalCounts?: Record<string, number>
 }
 
 /**
@@ -50,7 +55,8 @@ export function TaskList({
   onEndTask,
   ending,
   phases,
-  onDeleteTask
+  onDeleteTask,
+  approvalCounts
 }: TaskListProps) {
   /** 正在改名的任务 id 与草稿（A23） */
   const [renaming, setRenaming] = useState<string | undefined>(undefined)
@@ -162,6 +168,13 @@ export function TaskList({
                     <span title={task.cwd}>{shortenPath(task.cwd, 28)}</span>
                   </span>
                   <span className="task-item__stats">
+                    {(approvalCounts?.[task.id] ?? 0) > 0 ? (
+                      <span className="badge badge--attention" data-testid="task-approval-badge">
+                        {(approvalCounts?.[task.id] ?? 0) > 1
+                          ? `待审批 ${String(approvalCounts?.[task.id] ?? 0)}`
+                          : '待审批'}
+                      </span>
+                    ) : null}
                     <span>{formatTokens(task.totalTokens)} tok</span>
                     <span>{formatCost(task.totalCostUsd)}</span>
                     {/*

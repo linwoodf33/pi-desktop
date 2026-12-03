@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { APPROVAL_ALERT_MODES } from './approval-alert'
+import { CHAT_FONT_SIZE_IDS } from './chat-font'
 import { THEME_IDS } from './theme'
 
 /**
@@ -41,6 +43,16 @@ export const appConfigViewSchema = z.object({
   maxActiveSessions: z.number().int().positive(),
   idleRecycleMinutes: z.number().int().positive(),
   theme: z.enum([...THEME_IDS, 'dark', 'light']),
+  /**
+   * A44：对话正文（含 markdown）字号档位。
+   * 带 zod default，故老配置缺该字段时补默认值即可，无需新增迁移 / 升 CONFIG_VERSION。
+   */
+  chatFontSize: z.enum([...CHAT_FONT_SIZE_IDS]).default('medium'),
+  /**
+   * A45：审批到达且窗口不在前台时的提醒档位。
+   * 带 zod default，故老配置缺该字段时补默认值即可，无需新增迁移 / 升 CONFIG_VERSION。
+   */
+  approvalAlert: z.enum([...APPROVAL_ALERT_MODES]).default('focus'),
   /** M5：工具审批策略（随子进程环境下发给 pi-desktop-permission 扩展） */
   permission: permissionPolicySchema
 })

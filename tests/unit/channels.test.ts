@@ -172,6 +172,26 @@ describe('入参 schema 细节', () => {
     expect(schema.safeParse({ idleRecycleMinutes: 0 }).success).toBe(false)
   })
 
+  it('U8 config:update 接受 chatFontSize 三档，拒绝其它值与未知键', () => {
+    const schema = getInputSchema(IPC_INVOKE_CHANNELS.configUpdate)
+    for (const value of ['small', 'medium', 'large']) {
+      expect(schema.safeParse({ chatFontSize: value }).success).toBe(true)
+    }
+    expect(schema.safeParse({ chatFontSize: 'huge' }).success).toBe(false)
+    expect(schema.safeParse({ chatFontSize: 'LARGE' }).success).toBe(false)
+    expect(schema.safeParse({ chatFontSize: 'large', unknownSetting: 1 }).success).toBe(false)
+  })
+
+  it('U10 config:update 接受 approvalAlert 三档，拒绝大小写/未知值/未知键', () => {
+    const schema = getInputSchema(IPC_INVOKE_CHANNELS.configUpdate)
+    for (const value of ['focus', 'notify', 'off']) {
+      expect(schema.safeParse({ approvalAlert: value }).success).toBe(true)
+    }
+    expect(schema.safeParse({ approvalAlert: 'loud' }).success).toBe(false)
+    expect(schema.safeParse({ approvalAlert: 'FOCUS' }).success).toBe(false)
+    expect(schema.safeParse({ approvalAlert: 'off', unknownSetting: 1 }).success).toBe(false)
+  })
+
   it('session:fork 的 entryId 与 messageId 互斥', () => {
     const schema = getInputSchema(IPC_INVOKE_CHANNELS.sessionFork)
     expect(schema.safeParse({ sessionKey: 'k1', entryId: 'e1' }).success).toBe(true)

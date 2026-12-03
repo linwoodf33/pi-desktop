@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
+import { DEFAULT_CHAT_FONT_SIZE } from '../../../shared/contracts/chat-font'
+
 import {
   THINKING_LEVELS,
   type ForkPoint,
@@ -11,6 +13,7 @@ import type { ChatState } from '../../lib/reducer'
 import { installRevealHandler, type RevealTarget } from '../../lib/reveal-bridge'
 import { groupTimeline, isErrorGroup } from '../../lib/timeline'
 import type { VirtualTimelineControls } from '../../lib/use-virtual-timeline'
+import { useAppStore } from '../../stores/appStore'
 import type { TaskItem } from '../../stores/sessionStore'
 import { Composer } from './Composer'
 import { Timeline } from './Timeline'
@@ -101,6 +104,18 @@ export function Conversation({
    * A41：压缩只在「有活会话 + 有消息 + 空闲 + 非压缩中」时可用。
    * `messages.length > 0` 是刻意的：空会话没什么可压，点了只会让 pi 白跑一次摘要。
    */
+  /**
+   * A44（R2）：把字号档位拼进虚拟滚动的高度缓存键。
+   *
+   * `turnHeightCache` 按 `cacheKey` 存每轮的测量高度；换档后已卸载轮次的旧高度会过期，
+   * 几何估算落后于真实内容 → 滚动位置抖动。带上档位后缀等于「换档即换一份缓存」
+   * （已挂载轮次仍由 ResizeObserver 重测）。
+   */
+  const savedChatFontSize = useAppStore((state) => state.config?.chatFontSize)
+  const chatFontPreview = useAppStore((state) => state.chatFontPreview)
+  const chatFontLevel = chatFontPreview ?? savedChatFontSize ?? DEFAULT_CHAT_FONT_SIZE
+  const timelineCacheKey = `${task?.id ?? ''}#${chatFontLevel}`
+
   const compactionAvailable =
     sessionKey !== undefined && phase === 'idle' && !compacting && chat.messages.length > 0
 
@@ -220,7 +235,7 @@ export function Conversation({
             messages={chat.messages}
             streaming={chat.streaming}
             scrollRef={scrollRef}
-            cacheKey={task.id}
+            cacheKey={timelineCacheKey}
             onFollowChange={setFollowing}
             controlsRef={timelineControls}
           />

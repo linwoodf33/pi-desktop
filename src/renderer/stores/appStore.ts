@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 
+import type { ChatFontSizeId } from '../../shared/contracts/chat-font'
 import type { AppConfigView, BootState, PiSelfCheckStatus } from '../../shared/contracts/types'
 import type { PiApi } from '../../shared/contracts/api'
 import type { Result } from '../../shared/contracts/result'
@@ -21,6 +22,14 @@ export interface AppStore {
   /** 属性式函数类型：避免 unbound-method（store 方法会被解构使用） */
   probeBridge: () => Promise<void>
   setConfig: (config: AppConfigView) => void
+  /**
+   * A44：设置页里**未保存**的字号预览（undefined = 直接用 `config.chatFontSize`）。
+   *
+   * 为什么走 store 而不是让面板自己写 DOM：`--chat-font-size` 只能有一个写入者
+   * （App 顶层的 `useAppliedChatFont`），否则面板关闭后变量会残留。
+   */
+  chatFontPreview: ChatFontSizeId | undefined
+  setChatFontPreview: (size: ChatFontSizeId | undefined) => void
   /**
    * 回写一次自检结果（A12 收口）。
    *
@@ -89,6 +98,7 @@ export function createAppStore(probe: () => Promise<BridgeStatus> = () => runBri
   return create<AppStore>()((set, get) => ({
     bridge: { phase: 'idle' },
     config: undefined,
+    chatFontPreview: undefined,
     probeBridge: async () => {
       set({ bridge: { phase: 'probing' } })
       const next = await probe()
@@ -99,6 +109,9 @@ export function createAppStore(probe: () => Promise<BridgeStatus> = () => runBri
     },
     setConfig: (config) => {
       set({ config })
+    },
+    setChatFontPreview: (size) => {
+      set({ chatFontPreview: size })
     },
     setPiStatus: (piStatus) => {
       const current = get().bridge

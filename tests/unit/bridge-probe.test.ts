@@ -13,6 +13,8 @@ const bootState: BootState = {
     maxActiveSessions: 3,
     idleRecycleMinutes: 30,
     theme: 'system',
+    chatFontSize: 'medium',
+    approvalAlert: 'focus',
     permission: {
       enabled: true,
       tools: ['bash', 'powershell', 'write', 'edit'],

@@ -19,6 +19,8 @@ import {
 import { pkgInstallInputSchema, pkgListInputSchema, pkgPreviewInputSchema } from './packages'
 import { skillInstallInputSchema } from './skills'
 import { permissionPolicySchema, sessionToolModeSchema } from './types'
+import { CHAT_FONT_SIZE_IDS } from './chat-font'
+import { APPROVAL_ALERT_MODES } from './approval-alert'
 import { THEME_IDS } from './theme'
 import { piUpdateApplyInputSchema } from './update'
 
@@ -208,6 +210,10 @@ const configPatchShape = z
     idleRecycleMinutes: z.number().int().min(1).max(1440).optional(),
     // 接受现役主题 id + 历史值（`dark`/`light`，v0.1 遗留），写入前由 config-store 归一
     theme: z.enum([...THEME_IDS, 'dark', 'light']).optional(),
+    // A44：对话正文字号档位（**不带 default**：补丁里缺字段就是「不改」，不能被默认值污染）
+    chatFontSize: z.enum([...CHAT_FONT_SIZE_IDS]).optional(),
+    // A45：审批提醒档位（**不带 default**：补丁缺字段就是「不改」）
+    approvalAlert: z.enum([...APPROVAL_ALERT_MODES]).optional(),
     /** M5：审批策略（整对象替换；下次 spawn 时随环境下发给扩展） */
     permission: permissionPolicySchema.optional()
   })

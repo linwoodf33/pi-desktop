@@ -8,6 +8,11 @@ import { DEFAULT_APPROVAL_TOOLS, DEFAULT_NO_UI_POLICY } from '../../shared/contr
 import { SECRET_FIELD_PATTERN, type ConfigUpdateInput } from '../../shared/contracts/schemas'
 import { appConfigViewSchema, type AppConfigView } from '../../shared/contracts/types'
 import { normalizeThemeId } from '../../shared/contracts/theme'
+import {
+  DEFAULT_APPROVAL_ALERT_MODE,
+  normalizeApprovalAlertMode
+} from '../../shared/contracts/approval-alert'
+import { DEFAULT_CHAT_FONT_SIZE, normalizeChatFontSize } from '../../shared/contracts/chat-font'
 
 /**
  * ConfigStore（架构文档 §5.2）：偏好持久化 `userData/config.json` + schema 校验 + 迁移。
@@ -65,6 +70,10 @@ export function defaultConfigView(env: NodeJS.ProcessEnv = process.env): AppConf
     maxActiveSessions: 3,
     idleRecycleMinutes: 30,
     theme: 'system',
+    // A44：默认中档 = 样式表 `body` 的现值 13px（零视觉回归）
+    chatFontSize: DEFAULT_CHAT_FONT_SIZE,
+    // A45：审批是阻塞式的（超时即自动拒绝），默认必须把窗口拉回来
+    approvalAlert: DEFAULT_APPROVAL_ALERT_MODE,
     permission: {
       // §Q4：默认开启，仅高风险工具触发审批
       // 清单单一来源：`shared/contracts/permission.ts#DEFAULT_APPROVAL_TOOLS`
@@ -215,6 +224,14 @@ function mergePatch(current: AppConfigView, patch: ConfigUpdateInput): AppConfig
   if (patch.maxActiveSessions !== undefined) next.maxActiveSessions = patch.maxActiveSessions
   if (patch.idleRecycleMinutes !== undefined) next.idleRecycleMinutes = patch.idleRecycleMinutes
   if (patch.theme !== undefined) next.theme = normalizeThemeId(patch.theme)
+  // A44：未知档位回落 medium（与 normalizeThemeId 同风格）
+  if (patch.chatFontSize !== undefined) {
+    next.chatFontSize = normalizeChatFontSize(patch.chatFontSize)
+  }
+  // A45：未知档位回落 focus（与 normalizeChatFontSize 同风格）
+  if (patch.approvalAlert !== undefined) {
+    next.approvalAlert = normalizeApprovalAlertMode(patch.approvalAlert)
+  }
   if (patch.sessionDir !== undefined) {
     const trimmed = patch.sessionDir.trim()
     if (trimmed.length === 0) delete next.sessionDir

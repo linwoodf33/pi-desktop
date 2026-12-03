@@ -10,6 +10,12 @@ import { locatePi, saveSettings } from '../../lib/actions'
 import { APPROVAL_TOOL_CHOICES } from '../../lib/approval'
 import { getApi } from '../../lib/client'
 import { THEMES } from '../../../shared/contracts/theme'
+import {
+  APPROVAL_ALERT_MODE_LABELS,
+  APPROVAL_ALERT_MODES
+} from '../../../shared/contracts/approval-alert'
+import { CHAT_FONT_SIZES } from '../../../shared/contracts/chat-font'
+import { useAppStore } from '../../stores/appStore'
 
 /**
  * Settings（§5.5 features/settings，M4 完整版）：
@@ -70,6 +76,24 @@ export function SettingsPanel({ config, piStatus }: SettingsPanelProps) {
   const [maxActiveSessions, setMaxActiveSessions] = useState(String(config.maxActiveSessions))
   const [idleRecycleMinutes, setIdleRecycleMinutes] = useState(String(config.idleRecycleMinutes))
   const [theme, setTheme] = useState<AppConfigView['theme']>(config.theme)
+  /**
+   * A44：对话正文字号。
+   *
+   * **不存草稿**：预览态在 store 里（`chatFontPreview`），下拉框显示值 = 预览 ?? 已保存值。
+   * 存草稿会让「切档 → 不保存 → 关闭面板」之后草稿残留，重新展开时显示与生效值和而不同
+   * （面板关闭只是 display:none，组件不卸载，草稿不会自己回到已保存值）。
+   */
+  const chatFontPreview = useAppStore((state) => state.chatFontPreview)
+  const chatFontSize = chatFontPreview ?? config.chatFontSize
+  /**
+   * A45：审批提醒档位。
+   *
+   * 与 chatFontSize 不同，这里**用普通草稿**：提醒档位没有「即时预览」，
+   * 切档不产生任何可见效果，没必要维护 store 预览通道。
+   */
+  const [approvalAlert, setApprovalAlert] = useState<AppConfigView['approvalAlert']>(
+    config.approvalAlert
+  )
   const [permEnabled, setPermEnabled] = useState(config.permission.enabled)
   const [permTools, setPermTools] = useState<string[]>(config.permission.tools)
   // A35：无界面会话（子 Agent / 后台任务）的审批策略，默认 'deny'（fail-closed）
@@ -91,6 +115,7 @@ export function SettingsPanel({ config, piStatus }: SettingsPanelProps) {
     setMaxActiveSessions(String(config.maxActiveSessions))
     setIdleRecycleMinutes(String(config.idleRecycleMinutes))
     setTheme(config.theme)
+    setApprovalAlert(config.approvalAlert)
     setPermEnabled(config.permission.enabled)
     setPermTools(config.permission.tools)
     setPermNoUi(config.permission.noUi)
@@ -123,13 +148,15 @@ export function SettingsPanel({ config, piStatus }: SettingsPanelProps) {
     if (saving) return
     setSaving(true)
     try {
-      await saveSettings({
+      const saved = await saveSettings({
         piCommand: piCommand.trim().length === 0 ? 'pi' : piCommand.trim(),
         // 空字符串的语义是「恢复 pi 默认会话目录」
         sessionDir: sessionDir.trim(),
         maxActiveSessions: Number.parseInt(maxActiveSessions, 10),
         idleRecycleMinutes: Number.parseInt(idleRecycleMinutes, 10),
         theme,
+        chatFontSize,
+        approvalAlert,
         permission: {
           enabled: permEnabled,
           tools: permTools,
@@ -137,6 +164,8 @@ export function SettingsPanel({ config, piStatus }: SettingsPanelProps) {
           timeoutMs: config.permission.timeoutMs
         }
       })
+      // A44：保存成功即落定（config 已等于草稿，视觉无跳变），预览通道交回 config
+      if (saved !== undefined) useAppStore.getState().setChatFontPreview(undefined)
     } finally {
       setSaving(false)
     }
@@ -265,6 +294,58 @@ export function SettingsPanel({ config, piStatus }: SettingsPanelProps) {
             </select>
             <span className="settings__note">
               立即生效并持久化；默认「pi 深色」沿用 pi 的视觉（Q6），另附几个常用社区配色
+            </span>
+          </dd>
+        </div>
+        <div className="settings__row">
+          <dt>
+            <label htmlFor="chat-font-size">对话字体大小</label>
+          </dt>
+          <dd>
+            <select
+              id="chat-font-size"
+              className="field__input"
+              data-testid="settings-chat-font-size"
+              value={chatFontSize}
+              onChange={(event) => {
+                // A44：只写预览；真正的 DOM 写入者仍是 App 里的 useAppliedChatFont
+                useAppStore
+                  .getState()
+                  .setChatFontPreview(event.target.value as AppConfigView['chatFontSize'])
+              }}
+            >
+              {CHAT_FONT_SIZES.map((size) => (
+                <option key={size.id} value={size.id}>
+                  {`${size.label} (${String(size.px)}px)`}
+                </option>
+              ))}
+            </select>
+            <span className="settings__note">只影响对话正文；切换即时预览，点保存后记住</span>
+          </dd>
+        </div>
+        <div className="settings__row">
+          <dt>
+            <label htmlFor="approval-alert">审批提醒</label>
+          </dt>
+          <dd>
+            <select
+              id="approval-alert"
+              className="field__input"
+              data-testid="settings-approval-alert"
+              value={approvalAlert}
+              onChange={(event) => {
+                setApprovalAlert(event.target.value as AppConfigView['approvalAlert'])
+              }}
+            >
+              {APPROVAL_ALERT_MODES.map((mode) => (
+                <option key={mode} value={mode}>
+                  {APPROVAL_ALERT_MODE_LABELS[mode]}
+                </option>
+              ))}
+            </select>
+            <span className="settings__note">
+              审批请求会阻塞 agent 等待你的回答，超时自动拒绝。窗口不在前台时：跳回窗口并提醒 /
+              只提醒 / 不提醒。全屏且系统通知被专注助手拦截时，可能只剩任务栏闪烁。
             </span>
           </dd>
         </div>

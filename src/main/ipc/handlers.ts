@@ -157,6 +157,12 @@ export interface RouterDeps {
   appVersion?: () => string
   /** A26：写系统剪贴板（file:// 下 renderer 的 navigator.clipboard 不可用） */
   writeClipboard?: (text: string) => void
+  /**
+   * A45：审批请求收尾时刻（回答 / 超时 / 取消都会经过 `extui:respond`）。
+   * 可选：既有测试装配点不必改动；缺失时只是不执行「停闪 + 关通知」。
+   * **这是内部 DI，不是 IPC 变更。**
+   */
+  onExtUiResponded?: (requestId: string) => void
 }
 
 /** 短命令的通道级超时预算（§7 约束 13；比 pi 侧单命令 60s 略宽，pi 侧先超时） */
@@ -1053,11 +1059,31 @@ export function createRouter(
      */
     [IPC_INVOKE_CHANNELS.extuiRespond]: (raw) => {
       const input = raw as ExtuiRespondInput
-      return service.respondExtUi({
+      const respond = service.respondExtUi({
         sessionKey: input.sessionKey,
         requestId: input.requestId,
         response: input.response
       })
+      /*
+       * A45：成功与失败都收尾 —— 失败的 respond 意味着请求已失效（过期 / 已撤销），
+       * 继续闪任务栏才是错的。
+       *
+       * 这里不再包一层 try/catch：`createApprovalAlerter` 内部已经把所有副作用包住
+       * （提醒/收尾失败绝不能反噬审批链路），此处再吞一次只会把真实缺陷藏起来。
+       */
+      const finishAlert = (): void => {
+        deps.onExtUiResponded?.(input.requestId)
+      }
+      return respond.then(
+        (result) => {
+          finishAlert()
+          return result
+        },
+        (error: unknown) => {
+          finishAlert()
+          throw error
+        }
+      )
     },
 
     /** M5：审批扩展安装/协议状态（只读；不做任何写入或执行） */

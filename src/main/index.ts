@@ -1,13 +1,14 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, shell } from 'electron'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { IPC_EVENT_CHANNELS, type EventChannel } from '../shared/ipc-channels'
-import type { StatusEvent } from '../shared/contracts/types'
+import type { ExtUiEvent, StatusEvent } from '../shared/contracts/types'
 import { IpcFailure } from '../shared/contracts/result'
 
 import { createRouter } from './ipc/handlers'
 import { createAgentCatalog } from './services/agent-catalog'
+import { createApprovalAlerter } from './services/approval-alert'
 import { createSkillCatalog } from './services/skill-catalog'
 import { createModelConfigStore } from './services/model-config-store'
 import { createMcpConfigStore } from './services/mcp-config-store'
@@ -66,6 +67,28 @@ function bootstrappedWindow(): void {
   // 审计：产物打开（M6）与会话删除（A39）共用同一实例，便于按时间线对照「谁动过这条会话」
   const audit = createAuditLog()
 
+  /**
+   * A45：审批到达时把用户叫回来（还原 / 聚焦 / 闪烁 / 系统通知）。
+   * 判定在 `shared/contracts/approval-alert.ts` 的纯函数里，这里只执行副作用；
+   * 提醒失败不影响审批本身（服务内部全 try/catch）。
+   */
+  const alerter = createApprovalAlerter({
+    window: () => mainWindow,
+    mode: () => config().approvalAlert,
+    notify: ({ title, body, onClick }) => {
+      // 通知不可靠（专注助手 / 系统权限）时由任务栏闪烁兜底；不支持就跳过
+      if (!Notification.isSupported()) return undefined
+      const notification = new Notification({ title, body })
+      notification.on('click', onClick)
+      notification.show()
+      return {
+        close: () => {
+          notification.close()
+        }
+      }
+    }
+  })
+
   // §5.3：连接层只负责「拿到可执行的 pi 命令 + 开通道」，不关心业务状态
   const connection = new LocalConnection({
     // M5：审批策略随子进程环境注入（扩展读取后生效）；策略变化在下次 spawn 时生效
@@ -93,6 +116,12 @@ function bootstrappedWindow(): void {
       if (channel === 'evt:status') {
         const status = payload as StatusEvent
         if (status.status === 'starting') artifacts.onSessionStarted(status.sessionKey)
+      }
+      // A45：主进程本来就先看到每条审批请求 → 在这里提醒，零新增 IPC。
+      // 与上面的 artifacts 同一模式：闭包执行晚于 `const sessionService = …`，无 TDZ 问题。
+      if (channel === 'evt:extui') {
+        const event = payload as ExtUiEvent
+        alerter.onExtUi(event, sessionService.workspaceOf(event.sessionKey))
       }
     },
     limits: () => ({
@@ -248,6 +277,10 @@ function bootstrappedWindow(): void {
       sessionIndex,
       piLocator,
       sessionService,
+      // A45：审批回答 / 超时 / 取消后收尾（停闪 + 关通知）。内部 DI，不是新 IPC
+      onExtUiResponded: (requestId) => {
+        alerter.onResolved(requestId)
+      },
       // A34：检测/执行/取消更新（执行期间 gate 住 session:create / session:resume）
       piUpdate,
       // A37：插件清单 + 安装/预览/取消（安装与更新互斥）
@@ -298,7 +331,14 @@ function bootstrappedWindow(): void {
     mainWindow?.show()
   })
 
+  // A45：用户回到窗口 → 立刻停止任务栏闪烁（Windows 的 flashFrame 不会自己停）
+  mainWindow.on('focus', () => {
+    alerter.onWindowFocus()
+  })
+
   mainWindow.on('closed', () => {
+    // A45：窗口没了也必须停闪 + 关通知，否则会留下「关了应用任务栏还在闪」
+    alerter.dispose()
     mainWindow = null
   })
 }
@@ -326,6 +366,8 @@ if (!gotSingleInstanceLock) {
   })
 
   void app.whenReady().then(() => {
+    // A45：Windows 系统通知的前提（Toast 归属）；取值与 electron-builder.yml 的 appId 一致
+    app.setAppUserModelId('com.pidesktop.app')
     bootstrappedWindow()
 
     app.on('activate', () => {

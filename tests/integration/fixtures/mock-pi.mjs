@@ -91,6 +91,9 @@ const ERROR_TEXT =
  */
 const APPROVAL_MODE = process.env['MOCK_PI_APPROVAL'] === '1'
 const APPROVAL_TIMEOUT_MS = Number(process.env['MOCK_PI_APPROVAL_TIMEOUT_MS'] ?? '5000')
+// A45：审批请求的**发出延迟**（默认 0，仅测试夹具用）——
+// E2E 需要「先点发送 → 立刻最小化 → 审批随后到达」的时序
+const APPROVAL_DELAY_MS = Number(process.env['MOCK_PI_APPROVAL_DELAY_MS'] ?? '0')
 const HANDSHAKE_PROTOCOL = Number(process.env['MOCK_PI_PERMISSION_PROTOCOL'] ?? '1')
 const EXTENSION_VERSION = '1.0.0'
 const PERMISSION_MARKER = 'pi-desktop-permission/v1 '
@@ -729,7 +732,13 @@ function emitTodoSequence() {
  * 发一条审批请求并等待响应（模拟 pi-desktop-permission 的 tool_call 前置钩子）。
  * 超时 / cancelled / 未知选项一律返回 undefined（客户端与扩展都按「拒绝」处理）。
  */
-function requestApproval(toolName, input) {
+async function requestApproval(toolName, input) {
+  if (APPROVAL_DELAY_MS > 0) {
+    await new Promise((resolve) => {
+      const delay = setTimeout(resolve, APPROVAL_DELAY_MS)
+      delay.unref?.()
+    })
+  }
   return new Promise((resolve) => {
     uiSeq += 1
     const id = `ui-${uiSeq}`

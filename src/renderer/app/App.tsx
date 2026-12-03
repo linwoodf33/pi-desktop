@@ -5,6 +5,7 @@ import type { ForkPoint } from '../../shared/contracts/types'
 import { Artifacts } from '../features/artifacts/Artifacts'
 import { ApprovalHost } from '../features/chat/ApprovalHost'
 import { Conversation } from '../features/chat/Conversation'
+import { PendingApprovalElsewhere } from '../features/chat/PendingApprovalElsewhere'
 import { DiagnosticsPanel } from '../features/diagnostics/DiagnosticsPanel'
 import { toSessionRef } from '../lib/session-ref'
 import { SkillsPanel } from '../features/skills/SkillsPanel'
@@ -34,11 +35,13 @@ import {
 } from '../lib/actions'
 import { getApi, subscribeEvents } from '../lib/client'
 import { initialChatState } from '../lib/reducer'
+import { useAppliedChatFont } from '../lib/chat-font'
 import { useAppliedTheme } from '../lib/theme'
 import { useAppStore } from '../stores/appStore'
 import { useArtifactStore } from '../stores/artifactStore'
 import { useRunStore } from '../stores/runStore'
 import { useSessionStore } from '../stores/sessionStore'
+import { usePermissionStore, type SessionPermissionState } from '../stores/permissionStore'
 import { ErrorBanner } from './ErrorBanner'
 
 /**
@@ -46,6 +49,25 @@ import { ErrorBanner } from './ErrorBanner'
  * 的 IO 高峰，让首屏先把桥接徽标和任务列出来，再去问更新源。
  */
 const AUTO_UPDATE_CHECK_DELAY = 8000
+
+/**
+ * A45：按任务汇总未决审批数。
+ *
+ * `permissionStore` 本来就按 sessionKey 存了**所有会话**的 pending（`taskId` 在入队时
+ * 由 `lib/approval.ts` 用 `taskIdForSession` 补上），所以这里零新增 IPC。
+ */
+function approvalCountsByTask(
+  sessions: Record<string, SessionPermissionState>
+): Record<string, number> {
+  const counts: Record<string, number> = {}
+  for (const session of Object.values(sessions)) {
+    for (const item of session.pending) {
+      if (item.taskId === undefined) continue
+      counts[item.taskId] = (counts[item.taskId] ?? 0) + 1
+    }
+  }
+  return counts
+}
 
 /**
  * 应用外壳（§4.1 / §5.5）：三栏布局 + 事件接线（§6.1 启动流程）。
@@ -63,7 +85,11 @@ export function App() {
   const config = useAppStore((state) => state.config)
 
   // 主题在 config 到达后立即生效（首帧用样式表里的默认暗色兜底）
+  // A44：设置页里未保存的字号预览（关闭面板时清空，回到已保存档位）
+  const chatFontPreview = useAppStore((state) => state.chatFontPreview)
   useAppliedTheme(config?.theme)
+  // 对话正文字号同理：预览优先，其次已保存配置；首帧由 :root 的 13px 兜底
+  useAppliedChatFont(chatFontPreview ?? config?.chatFontSize)
 
   /**
    * A20：窗口级拖放兜底。
@@ -90,6 +116,8 @@ export function App() {
   const tasks = useSessionStore((state) => state.tasks)
   const loaded = useSessionStore((state) => state.loaded)
   const selectedId = useSessionStore((state) => state.selectedId)
+  // A45：跨任务可见性（任务行徽标 + 跳转条）的唯一数据源
+  const permissionSessions = usePermissionStore((state) => state.sessions)
   const chats = useSessionStore((state) => state.chats)
   const truncated = useSessionStore((state) => state.truncated)
   const stats = useSessionStore((state) => state.stats)
@@ -283,9 +311,12 @@ export function App() {
 
       {/* M5：工具审批弹窗（只有当前任务有未决请求时才渲染） */}
       <ApprovalHost taskId={selectedId} />
+      {/* A45：审批属于其他任务时的可操作提示（不做自动切换） */}
+      <PendingApprovalElsewhere selectedId={selectedId} />
 
       <main className={artifactsCollapsed ? 'layout layout--artifacts-collapsed' : 'layout'}>
         <TaskList
+          approvalCounts={approvalCountsByTask(permissionSessions)}
           onRename={renameTask}
           onEndTask={(taskId) => {
             void endTask(taskId)
@@ -363,7 +394,16 @@ export function App() {
 
       <footer className="app__footer">
         {config === undefined ? null : (
-          <details className="settings-toggle">
+          <details
+            className="settings-toggle"
+            onToggle={(event) => {
+              // A44：关闭面板 = 放弃未保存的字号预览。`<details>` 关闭只是 display:none，
+              // 子组件不卸载，所以只能在这里回滚，不能靠 effect cleanup。
+              if (!event.currentTarget.open) {
+                useAppStore.getState().setChatFontPreview(undefined)
+              }
+            }}
+          >
             <summary>设置</summary>
             <SettingsPanel config={config} piStatus={piStatus} />
           </details>

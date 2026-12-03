@@ -73,6 +73,8 @@ const BOOT_CONFIG: AppConfigView = {
   maxActiveSessions: 3,
   idleRecycleMinutes: 30,
   theme: 'system',
+  chatFontSize: 'medium',
+  approvalAlert: 'focus',
   permission: {
     enabled: true,
     tools: ['bash', 'powershell', 'write', 'edit'],
@@ -968,6 +970,21 @@ describe('M4：设置持久化（config:update）', () => {
     expect(saved).toBeUndefined()
     expect(useRunStore.getState().banners[0]?.message).toContain('VALIDATION')
     expect(useAppStore.getState().config?.piCommand).toBe('pi')
+  })
+
+  it('A44：字号档位随补丁透传，并回写配置', async () => {
+    const fake = createFakeApi({
+      configUpdate: { ok: true, data: { ...BOOT_CONFIG, chatFontSize: 'small' } }
+    })
+
+    const saved = await saveSettings({ chatFontSize: 'small' }, { api: fake.api })
+
+    expect(saved?.chatFontSize).toBe('small')
+    expect(fake.calls.find((call) => call.method === 'config.update')?.input).toEqual({
+      chatFontSize: 'small'
+    })
+    expect(useAppStore.getState().config?.chatFontSize).toBe('small')
+    expect(useRunStore.getState().banners[0]?.message).toBe('设置已保存')
   })
 })
 
