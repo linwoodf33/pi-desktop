@@ -202,6 +202,36 @@ async function ensureForm(
   expect(await formOf(page, testId)).toBe(form)
 }
 
+/**
+ * 切到文本预览并等 `artifact-preview` 出现。
+ *
+ * 为什么带重试：CI 上偶发「点预览后 20s 都不出现」（本地与 CI attempt 1 都是 316ms 通过）。
+ * 文件刚写入就立刻 `fs:readText` 时，Windows 上可能被索引/杀软短暂占用而读取失败，
+ * 界面这时显示的是 `artifacts-error` 而不是预览。这里把「错误条」当成可重试信号，
+ * 切回差异视图再点一次预览（会重新触发一次 loadArtifactPreview）。
+ * 三次都失败则把错误条文本带进断言消息，避免下次又是「20s 超时」这种无信息量的红。
+ */
+async function openTextPreview(page: Page): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await page.click('[data-testid="artifact-view-text"]')
+    const outcome = await Promise.race([
+      page
+        .waitForSelector('[data-testid="artifact-preview"]', { timeout: 8_000 })
+        .then(() => 'ok' as const)
+        .catch(() => 'timeout' as const),
+      page
+        .waitForSelector('[data-testid="artifacts-error"]', { timeout: 8_000 })
+        .then(() => 'error' as const)
+        .catch(() => 'timeout' as const)
+    ])
+    if (outcome === 'ok') return
+    // 切回差异视图，让下一次「点预览」重新触发加载（loading/previews 缓存已复位）
+    await page.click('[data-testid="artifact-view-diff"]').catch(() => undefined)
+  }
+  const errorText = await page.locator('[data-testid="artifacts-error"]').allTextContents()
+  throw new Error(`文本预览未出现；错误条：${errorText.join(' | ') || '（无）'}`)
+}
+
 /** `conversation-scroll` 的中栏几何 + 回底浮层状态（R-9 / R-10） */
 async function chatGeometry(page: Page): Promise<{
   clientWidth: number
@@ -472,8 +502,7 @@ describe('右栏上下分段（MOCK_PI_TODO=1，3 条任务）', () => {
     expect(await page.isVisible('[data-testid="artifact-view-diff"]')).toBe(true)
 
     // 切到文本预览 → artifact-preview 出现并含文件内容
-    await page.click('[data-testid="artifact-view-text"]')
-    await page.waitForSelector('[data-testid="artifact-preview"]', { timeout: 20_000 })
+    await openTextPreview(page)
     expect(await page.textContent('[data-testid="artifact-preview"]')).toContain('产物面板回归用例')
 
     // 用系统程序打开需要二次确认；取消后确认条消失（不真的打开外部程序）
