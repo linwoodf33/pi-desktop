@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
@@ -13,8 +12,11 @@ import type {
 } from '../../shared/contracts/packages'
 import type { PiLaunchSpec } from '../transport/types'
 
+import { runJob } from './job-runner'
+import type { JobHandle } from './job-runner'
+import type { MaintenanceLock } from './maintenance-lock'
 import type { RequestJsonOptions, SpawnHandle } from './pi-update'
-import { defaultSpawnPi, redactLine, stripAnsi } from './pi-update'
+import { toJobSpec } from './pi-update'
 
 /**
  * 插件安装器（A37 阶段 2b）：`preview`（只读 registry 预览）+ `install`（执行 `pi install`）。
@@ -100,10 +102,6 @@ const PREVIEW_MAX_REDIRECTS = 2
 const INSTALL_TIMEOUT_MS = 10 * 60 * 1000
 /** 取消宽限期：SIGTERM → 2s → SIGKILL */
 const CANCEL_GRACE_MS = 2_000
-
-/** 单行日志上限 / 日志尾部上限（与 A34 一致，便于复用同一个日志组件） */
-const MAX_LOG_LINE = 2_000
-const LOG_TAIL_LIMIT = 32 * 1024
 
 /** 错误 / 描述类文案上限 */
 const MAX_ERROR_LENGTH = 300
@@ -284,11 +282,6 @@ function truncate(value: string, max: number): string {
   const text = value.replace(/\s+/g, ' ').trim()
   if (text.length <= max) return text
   return `${text.slice(0, max - 1)}…`
-}
-
-/** 按字符数截断（日志行不做空白折叠，保留缩进便于看懂 npm 输出） */
-function truncateText(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max)}…` : text
 }
 
 /** 去掉 npm 源的版本后缀；`@scope/name` 开头的 `@` 不是版本分隔符 */
@@ -621,7 +614,7 @@ function parseNpmMetadata(payload: unknown): NpmMetadata | undefined {
 export interface PiPackageInstallerDeps {
   locatePi(): Promise<{ command: string; version?: string } | undefined>
   launchPi(): Promise<PiLaunchSpec | undefined>
-  /** 默认 `defaultSpawnPi`；单测注入 fake */
+  /** 默认由 `job-runner` 的 `spawnChild` 负责；单测注入 fake */
   spawnPi?: (spec: PiLaunchSpec, argv: string[]) => SpawnHandle
   /** 默认按 agentDir 读 settings.json / package.json；单测注入 */
   readTextFile?: (path: string) => Promise<string>
@@ -629,8 +622,17 @@ export interface PiPackageInstallerDeps {
   agentDir(): string
   /** 推送安装事件 */
   emit(event: PkgInstallEvent): void
-  /** 与 A34 更新互斥（handler 也可判，这里再判一次防止绕过） */
+  /**
+   * 与 A34 更新互斥（handler 也可判，这里再判一次防止绕过）。
+   *
+   * A48 起生产装配改用共享的 `lock`；本依赖保留是为了既有单测与自定义装配不必改动。
+   */
   isUpdating?: () => boolean
+  /**
+   * A48：维护锁（与 `pi update` / 引导安装共用同一实例，唯一互斥真源）。
+   * 省略时行为与改造前一致（只靠自己的 `active` 单飞）。
+   */
+  lock?: MaintenanceLock
   /** 默认 node:https 实现；单测注入 */
   requestJson?: (url: URL, opts: { timeoutMs: number; maxBytes: number }) => Promise<unknown>
   /** 默认 false；单测/测试环境放行 127.0.0.1 的 http registry */
@@ -662,29 +664,14 @@ interface InstallJob {
   readonly id: string
   canceled: boolean
   settled: boolean
-  child?: SpawnHandle
-  /** 已脱敏的行日志尾部（最多 32KB） */
-  tailBuffer: string
-  timeoutTimer?: ReturnType<typeof setTimeout> | undefined
-  killTimer?: ReturnType<typeof setTimeout> | undefined
+  /** 作业句柄（gate 全部通过、spawn 之后才有） */
+  handle?: JobHandle
 }
 
-interface Deferred<T> {
-  promise: Promise<T>
-  resolve(value: T): void
-}
-
-function createDeferred<T>(): Deferred<T> {
-  let resolveFn: (value: T) => void = () => {}
-  const promise = new Promise<T>((resolve) => {
-    resolveFn = resolve
-  })
-  return {
-    promise,
-    resolve: (value: T) => {
-      resolveFn(value)
-    }
-  }
+/** 日志尾部：空即 `undefined`（与改造前的 `tailOf` 同义） */
+function tailOf(tailBuffer: string): string | undefined {
+  const tail = tailBuffer.trimEnd()
+  return tail.length === 0 ? undefined : tail
 }
 
 export function createPiPackageInstaller(deps: PiPackageInstallerDeps): PiPackageInstaller {
@@ -693,8 +680,8 @@ export function createPiPackageInstaller(deps: PiPackageInstallerDeps): PiPackag
   // 惰性调用注入物：不要把方法裸取值再调用（`unbound-method` 会判为可能丢 this）
   const readTextFile = (path: string): Promise<string> =>
     deps.readTextFile !== undefined ? deps.readTextFile(path) : readFile(path, 'utf8')
-  const spawnPi = (spec: PiLaunchSpec, argv: string[]): SpawnHandle =>
-    deps.spawnPi !== undefined ? deps.spawnPi(spec, argv) : defaultSpawnPi(spec, argv)
+  // spawn 注入点原样保留（单测注入 fake 句柄）；省略时由 job-runner 的默认 spawn 负责
+  const injectedSpawn = deps.spawnPi
   const defaultRequest = createDefaultRequestJson(env)
   const requestJson = (
     url: URL,
@@ -725,77 +712,6 @@ export function createPiPackageInstaller(deps: PiPackageInstallerDeps): PiPackag
       return dir.length > 0 ? dir : undefined
     } catch {
       return undefined
-    }
-  }
-
-  /* ---------------------------------------------------------------- *
-   * 日志流
-   * ---------------------------------------------------------------- */
-
-  function emitLogLine(job: InstallJob, raw: string): void {
-    const cleaned = stripAnsi(raw).replace(/\r+$/, '')
-    const redacted = redactLine(cleaned)
-    const line = truncateText(redacted, MAX_LOG_LINE)
-    // 空行不推给 renderer（npm 输出里大量空行只会把日志撑长）
-    if (line.trim().length === 0) return
-
-    job.tailBuffer += `${line}\n`
-    if (job.tailBuffer.length > LOG_TAIL_LIMIT) {
-      job.tailBuffer = job.tailBuffer.slice(-LOG_TAIL_LIMIT)
-    }
-    emitSafe({ jobId: job.id, phase: 'log', line })
-  }
-
-  /** 按行切分流式输出（chunk 边界可能落在一行中间，必须留 buffer） */
-  function attachStream(
-    job: InstallJob,
-    subscribe: (listener: (chunk: string) => void) => void
-  ): void {
-    let buffer = ''
-    subscribe((chunk) => {
-      buffer += chunk
-      const parts = buffer.split(/\r?\n/)
-      buffer = parts.pop() ?? ''
-      for (const part of parts) emitLogLine(job, part)
-    })
-  }
-
-  function tailOf(job: InstallJob): string | undefined {
-    const tail = job.tailBuffer.trimEnd()
-    return tail.length === 0 ? undefined : truncateText(tail, LOG_TAIL_LIMIT)
-  }
-
-  function clearTimers(job: InstallJob): void {
-    if (job.timeoutTimer !== undefined) {
-      clearTimeout(job.timeoutTimer)
-      job.timeoutTimer = undefined
-    }
-    if (job.killTimer !== undefined) {
-      clearTimeout(job.killTimer)
-      job.killTimer = undefined
-    }
-  }
-
-  /** 结束进程：SIGTERM/SIGKILL + Windows 上补 `taskkill /T`（杀掉 node shim 的子进程树） */
-  function killJob(job: InstallJob, signal: NodeJS.Signals): void {
-    const child = job.child
-    if (child === undefined) return
-    try {
-      child.kill(signal)
-    } catch {
-      /* 已退出 */
-    }
-    if (process.platform === 'win32' && typeof child.pid === 'number') {
-      try {
-        // pid 只来自 spawn 句柄的数字；参数走数组、shell:false，不拼命令行
-        spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-          shell: false,
-          windowsHide: true,
-          stdio: 'ignore'
-        })
-      } catch {
-        /* taskkill 不可用：信号已经发了 */
-      }
     }
   }
 
@@ -966,16 +882,38 @@ export function createPiPackageInstaller(deps: PiPackageInstallerDeps): PiPackag
     const job: InstallJob = {
       id: nextJobId(),
       canceled: false,
-      settled: false,
-      tailBuffer: ''
+      settled: false
     }
     active = job
 
+    /**
+     * 共享维护锁（A48）：与 `pi update` / 引导安装互斥。
+     *
+     * 同步段内决胜负（任何 await 之前）：否则两条链路会各 spawn 一个进程，
+     * 而它们写的是同一批文件（pi 本体 + 受管包目录）。
+     * 锁失败时的 `reason` 沿用 A37 的分类：被更新占着就是 `updating`，其余是 `busy`。
+     */
+    if (deps.lock !== undefined && !deps.lock.tryAcquire('pkg-install', job.id)) {
+      active = undefined
+      return deps.lock.holder()?.kind === 'pi-update'
+        ? {
+            accepted: false,
+            reason: 'updating',
+            message: 'pi 正在更新，请等更新结束后再安装插件'
+          }
+        : {
+            accepted: false,
+            reason: 'busy',
+            message: '有其它维护作业在执行（更新 / 首次引导），请等它结束'
+          }
+    }
+
     /** 释放 job（settled 防重入：终态只认第一次） */
     const release = (): void => {
-      clearTimers(job)
       job.settled = true
       if (active === job) active = undefined
+      // 只有 jobId 的持有者能放锁
+      deps.lock?.release(job.id)
     }
 
     // ④/⑤ 定位 pi：locatePi 拿不到 → not-located；launchPi 拿不到 → not-located
@@ -1024,20 +962,34 @@ export function createPiPackageInstaller(deps: PiPackageInstallerDeps): PiPackag
 
     emitSafe({ jobId: job.id, phase: 'started', message: `开始执行 pi install ${source}` })
 
-    const deferred = createDeferred<PiPackageInstallOutcome>()
-    const finish = (outcome: PiPackageInstallOutcome): void => {
-      if (job.settled) return
-      release()
-      deferred.resolve(outcome)
-    }
+    const launchSpec = spec
+    const handle = runJob(toJobSpec(launchSpec, argv), {
+      jobId: job.id,
+      // 作业框架只发 log/progress；这里映射回 A37 的事件契约（phase: 'log'）
+      emit: (event) => {
+        if (event.kind === 'log') {
+          emitSafe({ jobId: job.id, phase: 'log', line: event.line })
+        }
+      },
+      timeoutMs: INSTALL_TIMEOUT_MS,
+      cancelGraceMs: CANCEL_GRACE_MS,
+      // 注入点优先：单测的 fake 句柄必须继续拿到 (spec, argv) 原样入参
+      ...(injectedSpawn === undefined
+        ? {}
+        : { spawnImpl: (): SpawnHandle => injectedSpawn(launchSpec, argv) })
+    })
+    job.handle = handle
+
+    const result = await handle.result()
 
     const baseResult = (): Pick<PkgInstallResult, 'source' | 'kind'> => ({ source, kind })
 
     /** 失败收尾：带日志尾部与手动命令（用户至少能自己重跑） */
-    const failJob = (message: string, withManual = true): void => {
-      const logTail = tailOf(job)
+    const failJob = (message: string, withManual = true): PiPackageInstallOutcome => {
+      const logTail = tailOf(result.tailBuffer)
       emitSafe({ jobId: job.id, phase: 'failed', message })
-      finish({
+      release()
+      return {
         accepted: true,
         result: {
           ...baseResult(),
@@ -1046,101 +998,66 @@ export function createPiPackageInstaller(deps: PiPackageInstallerDeps): PiPackag
           ...(logTail === undefined ? {} : { logTail }),
           ...(withManual ? { manualCommand: `pi install ${source}` } : {})
         }
-      })
+      }
     }
 
-    let handle: SpawnHandle
+    // ⑥ spawn 层错误（可执行文件消失等）：不会再有 exit
+    if (result.error !== undefined) {
+      // 文案沿用改造前的两处分支：spawn 同步抛错是「无法启动」，子进程 error 是「启动失败」
+      if (result.errorSource === 'spawn') {
+        const message = `无法启动 pi install：${describe(result.error)}`
+        emitSafe({ jobId: job.id, phase: 'failed', message })
+        release()
+        return { accepted: true, result: { ...baseResult(), outcome: 'failed', message } }
+      }
+      return failJob(`pi install 启动失败：${describe(result.error)}`, false)
+    }
+
+    // ⑦ 总超时（作业框架已经 SIGKILL 过）：与改造前一致，立刻收敛
+    if (result.timedOut) {
+      return failJob('安装超时（超过 10 分钟），已结束进程')
+    }
+
+    // ⑧ 取消优先：被取消的安装可能只装了一半，不能因为目录恰好存在就报成功
+    if (result.canceled || job.canceled) {
+      const message = '已取消；可能留下未登记的半装目录，可重试'
+      emitSafe({ jobId: job.id, phase: 'canceled', message })
+      release()
+      return { accepted: true, result: { ...baseResult(), outcome: 'canceled', message } }
+    }
+
+    if (result.code !== 0) {
+      return failJob(`安装失败（退出码 ${String(result.code)}）`)
+    }
+
+    // ⑨ exit 0 → 复验登记（见 isDeclared 的注释）
     try {
-      handle = spawnPi(spec, argv)
-    } catch (error) {
-      const message = `无法启动 pi install：${describe(error)}`
-      emitSafe({ jobId: job.id, phase: 'failed', message })
+      const declared = await isDeclared(source)
+      if (!declared) {
+        const message = 'pi 报告成功但 settings.json 未出现该声明'
+        emitSafe({ jobId: job.id, phase: 'failed', message })
+        release()
+        return { accepted: true, result: { ...baseResult(), outcome: 'failed', message } }
+      }
+
+      const manifest = await readInstalledManifest(source, kind)
+      const message = `已安装：${source}`
+      emitSafe({ jobId: job.id, phase: 'done', message })
       release()
       return {
         accepted: true,
-        result: { ...baseResult(), outcome: 'failed', message }
+        result: {
+          ...baseResult(),
+          outcome: 'installed',
+          message,
+          ...(manifest === undefined ? {} : { installedPath: manifest.installedPath }),
+          ...(manifest?.version === undefined ? {} : { version: manifest.version })
+        }
       }
+    } catch (error) {
+      // 复验过程本身出错（读文件抛非预期错误等）：按失败处理，但仍把 job 释放掉
+      return failJob(`安装已结束，但复验失败：${describe(error)}`, false)
     }
-    job.child = handle
-
-    // ⑥ 流式日志（stdout / stderr 同格式清洗后都推给 renderer）
-    attachStream(job, (listener) => {
-      handle.onStdout(listener)
-    })
-    attachStream(job, (listener) => {
-      handle.onStderr(listener)
-    })
-
-    // ⑦ 总超时
-    job.timeoutTimer = setTimeout(() => {
-      if (job.settled) return
-      killJob(job, 'SIGKILL')
-      failJob('安装超时（超过 10 分钟），已结束进程')
-    }, INSTALL_TIMEOUT_MS)
-    job.timeoutTimer.unref?.()
-
-    // ⑧ spawn 层错误（可执行文件消失等）：不会再有 exit
-    handle.onError((error) => {
-      if (job.settled) return
-      failJob(`pi install 启动失败：${describe(error)}`, false)
-    })
-
-    // ⑨ 终态
-    handle.onExit((info) => {
-      if (job.settled) return
-      clearTimers(job)
-
-      // 取消优先：被取消的安装可能只装了一半，不能因为目录恰好存在就报成功
-      if (job.canceled) {
-        const message = '已取消；可能留下未登记的半装目录，可重试'
-        emitSafe({ jobId: job.id, phase: 'canceled', message })
-        finish({
-          accepted: true,
-          result: { ...baseResult(), outcome: 'canceled', message }
-        })
-        return
-      }
-
-      const settle = async (): Promise<void> => {
-        if (info.code !== 0) {
-          failJob(`安装失败（退出码 ${String(info.code)}）`)
-          return
-        }
-
-        // exit 0 → 复验登记（见 isDeclared 的注释）
-        const declared = await isDeclared(source)
-        if (!declared) {
-          const message = 'pi 报告成功但 settings.json 未出现该声明'
-          emitSafe({ jobId: job.id, phase: 'failed', message })
-          finish({
-            accepted: true,
-            result: { ...baseResult(), outcome: 'failed', message }
-          })
-          return
-        }
-
-        const manifest = await readInstalledManifest(source, kind)
-        const message = `已安装：${source}`
-        emitSafe({ jobId: job.id, phase: 'done', message })
-        finish({
-          accepted: true,
-          result: {
-            ...baseResult(),
-            outcome: 'installed',
-            message,
-            ...(manifest === undefined ? {} : { installedPath: manifest.installedPath }),
-            ...(manifest?.version === undefined ? {} : { version: manifest.version })
-          }
-        })
-      }
-
-      void settle().catch((error: unknown) => {
-        // 复验过程本身出错（读文件抛非预期错误等）：按失败处理，但仍把 job 释放掉
-        failJob(`安装已结束，但复验失败：${describe(error)}`, false)
-      })
-    })
-
-    return await deferred.promise
   }
 
   /* ---------------------------------------------------------------- *
@@ -1153,20 +1070,17 @@ export function createPiPackageInstaller(deps: PiPackageInstallerDeps): PiPackag
     if (job === undefined || job.settled || job.canceled) return
     job.canceled = true
 
-    // 还没 spawn 时只置标记，由 install 在 gate 之后自行收尾
-    if (job.child === undefined) return
+    // 还没 spawn（句柄未建）时只置标记，由 install 在 gate 之后自行收尾
+    const handle = job.handle
+    if (handle === undefined) return
 
     emitSafe({
       jobId: job.id,
       phase: 'log',
       line: '收到取消请求，正在结束 pi install 进程…'
     })
-    killJob(job, 'SIGTERM')
-    job.killTimer = setTimeout(() => {
-      if (job.settled) return
-      killJob(job, 'SIGKILL')
-    }, CANCEL_GRACE_MS)
-    job.killTimer.unref?.()
+    // SIGTERM → 2s → SIGKILL（Windows 再补 taskkill /T）全在 job-runner 里
+    handle.cancel()
   }
 
   return {
