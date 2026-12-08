@@ -1503,6 +1503,13 @@ kbd {
   align-items: baseline;
 }
 
+/* 同一 dl 内的分组行：只加分隔线，不另起网格容器。
+   独立 dl 会让第一列宽度各自按 max(88px, 本 dl 最长标签) 计算，列线错位。 */
+.settings__row--grouped {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
 .settings__row dt {
   color: var(--text-faint);
   font-size: 11px;

@@ -450,10 +450,7 @@ export function SettingsPanel({ config, piStatus }: SettingsPanelProps) {
             <PermissionStatusView status={permStatus} />
           </dd>
         </div>
-      </dl>
-
-      <dl className="settings__list">
-        <div className="settings__row">
+        <div className="settings__row settings__row--grouped">
           <dt>内置技能</dt>
           <dd>
             <div className="field__row">
