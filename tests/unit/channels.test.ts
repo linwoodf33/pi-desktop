@@ -116,6 +116,8 @@ describe('IPC 通道白名单（§5.4）', () => {
         'evt:diagnostic',
         'evt:piUpdate',
         'evt:pkgInstall',
+        // A48 修正：pi 自检结果（载荷与 boot.piStatus 同形；不与会话级 evt:status 混用）
+        'evt:piStatus',
         // A48：引导安装过程事件（与 A34/A37 同构；S1 无作业，暂不推送）
         'evt:onboarding'
       ].sort()

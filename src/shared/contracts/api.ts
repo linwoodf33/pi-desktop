@@ -409,6 +409,13 @@ export interface PiEventsApi {
   onRecord(cb: (event: RecordEvent) => void): Unsubscribe
   onExtUi(cb: (event: ExtUiEvent) => void): Unsubscribe
   onStatus(cb: (event: StatusEvent) => void): Unsubscribe
+  /**
+   * 主进程 pi 自检结果（`evt:piStatus`）。载荷与 `boot.piStatus` 同形。
+   *
+   * 用于修补 A12 遗留的竞态：启动自检是异步的，`app:getBoot` 的快照可能早于自检完成。
+   * 与 `onStatus`（按会话的运行状态）是两条不同的通道，不能混用。
+   */
+  onPiStatus(cb: (status: PiSelfCheckStatus) => void): Unsubscribe
   onDiagnostic(cb: (event: DiagnosticEvent) => void): Unsubscribe
   /** A34：pi 更新过程事件（`started` / `log` / `done` / `failed` / `canceled`） */
   onPiUpdate(cb: (event: PiUpdateEvent) => void): Unsubscribe

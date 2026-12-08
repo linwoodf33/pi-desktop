@@ -3,6 +3,7 @@ import { agentNameFromRecord } from '../../shared/contracts/agents'
 
 import { refreshArtifacts } from './artifact-actions'
 import { forgetSession, handleExtUiEvent } from './approval'
+import { useAppStore } from '../stores/appStore'
 import { useRunStore } from '../stores/runStore'
 import { useSessionStore } from '../stores/sessionStore'
 
@@ -124,10 +125,22 @@ export function subscribeEvents(api: PiApi): () => void {
     })
   })
 
+  /**
+   * A48 修正：主进程自检结果（`evt:piStatus`）。
+   *
+   * 启动自检是异步的，`app:getBoot` 的快照可能早于它完成 —— 订阅这条通道后，
+   * 自检一完成（成功或失败）就能回写 `boot.piStatus`，顶栏与引导面板立刻跟上真实状态。
+   * 订阅本身先于 `probeBridge()` 建立（App 的同一个 effect 里），因此不会漏掉首探前后的推送。
+   */
+  const offPiStatus = api.events.onPiStatus((status) => {
+    useAppStore.getState().setPiStatus(status)
+  })
+
   return () => {
     offRecord()
     offStatus()
     offExtUi()
     offDiagnostic()
+    offPiStatus()
   }
 }

@@ -31,14 +31,20 @@ export interface AppStore {
   chatFontPreview: ChatFontSizeId | undefined
   setChatFontPreview: (size: ChatFontSizeId | undefined) => void
   /**
-   * 回写一次自检结果（A12 收口）。
+   * 回写一次自检结果（A12 收口 / A48 竞态修正）。
    *
    * 为什么需要：`piStatus` 原本只在 `app:getBoot` 里取一次，而主进程的启动自检是
    * **异步**的（`void piLocator.locate(...)`），renderer 探测经常早于自检完成 → 头部
    * 一直显示 `pi unknown`；用户点「定位 pi」明明自检通过，界面也毫无变化（既没有
    * 「已就绪」，也没有提示），A12 的「三步内解除阻塞」实际卡在第一步。
    *
-   * 语义边界：只更新**已有** boot 视图；桥接未就绪时不动（不伪造 boot）。
+   * 现在主进程会在每次自检完成时推 `evt:piStatus`（见 `lib/client.ts` 的订阅），
+   * 这里负责把它折进 `boot.piStatus` —— 与 `app:getBoot` 是**同一个真源**
+   * （主进程 `piLocator.status()`）的两次读取，后到的覆盖先到的。
+   *
+   * 语义边界：只更新**已有** boot 视图；桥接未就绪时**不伪造 boot**，而是把这条推送
+   * 暂存起来，等 `probeBridge()` 落地成 `ok` 后合并（A48 回归：自检快于首次探测时，
+   * 首探拿到的仍是 `unknown` 快照，丢掉这条推送就会永久停在 `unknown`）。
    */
   setPiStatus: (piStatus: PiSelfCheckStatus) => void
 }
@@ -95,6 +101,16 @@ export async function runBridgeProbe(deps: BridgeProbeDeps = {}): Promise<Bridge
  * 只保存桥接探测状态；会话/运行态 store 从 M3 起逐步加入。
  */
 export function createAppStore(probe: () => Promise<BridgeStatus> = () => runBridgeProbe()) {
+  /**
+   * 桥接尚未 `ok` 时收到的自检推送（A48 竞态修正）。
+   *
+   * 时序：`subscribeEvents()` → `probeBridge()`，而主进程自检可能在这两者之间的任意时刻
+   * 完成。此时 `bridge` 还是 `probing`，直接 `set` 会无可写的 boot；若丢弃这条推送，
+   * 首探的 `app:getBoot` 快照又恰好停在 `unknown`，界面就再也翻不了身。
+   * 所以先暂存，`probeBridge()` 落地时合并（推送晚于 getBoot 的读，取它更可靠）。
+   */
+  let pendingPiStatus: PiSelfCheckStatus | undefined
+
   return create<AppStore>()((set, get) => ({
     bridge: { phase: 'idle' },
     config: undefined,
@@ -102,9 +118,21 @@ export function createAppStore(probe: () => Promise<BridgeStatus> = () => runBri
     probeBridge: async () => {
       set({ bridge: { phase: 'probing' } })
       const next = await probe()
+      // 推送与 getBoot 是同一真源的两次读取：推送晚于这次读时它才是更新值，
+      // 更早时两者本就相同 —— 所以合并永远取到较新的那份，不会倒退。
+      // 唯一例外：`unknown`（「尚未自检」）不代表新事实，不覆盖探测到的任何结论。
+      const buffered =
+        pendingPiStatus === undefined || pendingPiStatus.state === 'unknown'
+          ? undefined
+          : pendingPiStatus
+      const merged: BridgeStatus =
+        next.phase === 'ok' && buffered !== undefined
+          ? { ...next, boot: { ...next.boot, piStatus: buffered } }
+          : next
+      pendingPiStatus = undefined
       set({
-        bridge: next,
-        ...(next.phase === 'ok' ? { config: next.boot.config } : {})
+        bridge: merged,
+        ...(merged.phase === 'ok' ? { config: merged.boot.config } : {})
       })
     },
     setConfig: (config) => {
@@ -115,7 +143,13 @@ export function createAppStore(probe: () => Promise<BridgeStatus> = () => runBri
     },
     setPiStatus: (piStatus) => {
       const current = get().bridge
-      if (current.phase !== 'ok') return
+      if (current.phase !== 'ok') {
+        // 不伪造 boot：先暂存，等 probeBridge() 落地后再合并。
+        // `unknown` 不是新事实（只是「还没自检」），暂存它只会盖掉探测到的结论
+        pendingPiStatus = piStatus.state === 'unknown' ? undefined : piStatus
+        return
+      }
+      pendingPiStatus = undefined
       set({ bridge: { ...current, boot: { ...current.boot, piStatus } } })
     }
   }))

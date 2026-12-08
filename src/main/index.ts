@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 import { IPC_EVENT_CHANNELS, type EventChannel } from '../shared/ipc-channels'
-import type { ExtUiEvent, StatusEvent } from '../shared/contracts/types'
+import type { ExtUiEvent, PiSelfCheckStatus, StatusEvent } from '../shared/contracts/types'
 import { IpcFailure } from '../shared/contracts/result'
 
 import { createRouter } from './ipc/handlers'
@@ -19,6 +19,7 @@ import { createConfigStore } from './services/config-store'
 import { createFsBridge } from './services/fs-bridge'
 import { buildPermissionPolicyEnv } from './services/permission-extension'
 import { createPiLocator, defaultRunCapture } from './services/pi-locator'
+import { createPiStatusPublisher } from './services/pi-status-publisher'
 import {
   createFileUpdateCache,
   createPiUpdateService,
@@ -108,8 +109,19 @@ function activeMaintenance(): ActiveMaintenance | null {
 /** main → renderer 事件推送；窗口未就绪时静默丢弃（事件是流式的，不需要补发） */
 function emitEvent(channel: EventChannel, payload: unknown): void {
   const window = mainWindow
-  if (!window || window.isDestroyed()) return
+  // 窗口尚未创建 / 已关闭 / webContents 正在销毁：一律静默丢弃，绝不抛错
+  if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return
   window.webContents.send(channel, payload)
+}
+
+/**
+ * 把一次 pi 自检结果推给 renderer（`evt:piStatus`，载荷与 `boot.piStatus` 同形）。
+ *
+ * 掉帧是允许的：窗口还没建好时这里直接返回，而 renderer 随后的 `app:getBoot` 会读到
+ * 同一份已更新的 `piLocator.status()`；两条路径合起来保证「慢自检」不会停在 `unknown`。
+ */
+function emitPiStatus(status: PiSelfCheckStatus): void {
+  emitEvent(IPC_EVENT_CHANNELS.piStatus, status)
 }
 
 function bootstrappedWindow(): void {
@@ -118,7 +130,22 @@ function bootstrappedWindow(): void {
   const config = (): ReturnType<typeof configStore.getConfigView> => configStore.getConfigView()
 
   const sessionIndex = createSessionIndex({ sessionDir: () => config().sessionDir })
-  const piLocator = createPiLocator()
+  /**
+   * A48 修正：给 locator 套一层「自检结果发布会」。
+   *
+   * 所有 `locate()` 调用（启动自检 / `pi:locate` / 引导面板 `onboarding:state()` /
+   * 更新与插件安装的可用性检查 / 会话按需定位）都经过这里，所以 `piLocator.status()`
+   * 这个唯一真源每变一次，renderer 的 `boot.piStatus` 就跟着变一次 —— 不再有两套状态。
+   */
+  const piLocator = createPiStatusPublisher({
+    locator: createPiLocator(),
+    send: (status) => {
+      emitPiStatus(status)
+    },
+    onError: (error) => {
+      console.error('[pi] 自检结果推送失败', error instanceof Error ? error.message : error)
+    }
+  })
   /**
    * A48：维护作业锁（唯一互斥真源）。
    *
@@ -515,7 +542,9 @@ function bootstrappedWindow(): void {
   )
   router.registerAll(ipcMain)
 
-  // 启动即做一次 pi 自检（§3.3）：结果通过 app:getBoot / pi:locate 暴露
+  // 启动即做一次 pi 自检（§3.3）：异步执行（不阻塞窗口创建），完成后由发布器
+  // 通过 `evt:piStatus` 推给 renderer；`app:getBoot` / `pi:locate` 仍可随时读同一份事实。
+  // 失败同样会推送（state=failed）—— 静默失败会让顶栏永远停在 `pi unknown`。
   void piLocator.locate(config().piCommand).catch((error: unknown) => {
     console.error('[pi] 自检失败', error instanceof Error ? error.message : error)
   })

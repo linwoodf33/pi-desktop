@@ -33,7 +33,8 @@ function createFakeApi(): FakeApi {
         return unsubscribe
       },
       onExtUi: () => unsubscribe,
-      onDiagnostic: () => unsubscribe
+      onDiagnostic: () => unsubscribe,
+      onPiStatus: () => unsubscribe
     },
     session: { stats: noop }
   } as unknown as PiApi

@@ -239,6 +239,7 @@ function createFakeApi(options: FakeApiOptions = {}) {
         return () => {}
       },
       onExtUi: () => () => {},
+      onPiStatus: () => () => {},
       onStatus: (cb: (payload: unknown) => void) => {
         statusListeners.push(cb)
         return () => {}

@@ -121,6 +121,14 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = Object.freeze(
 export const IPC_EVENT_CHANNELS = {
   record: 'evt:record',
   extui: 'evt:extui',
+  /**
+   * 主进程 pi 自检结果（载荷 = `PiSelfCheckStatus`，与 `app:getBoot` 的 `boot.piStatus` 同形）。
+   *
+   * 为什么不复用下面的 `evt:status`：那条通道的载荷是**按会话**的运行状态
+   * （`{ sessionKey, status: runStatus }`），renderer 必须靠 sessionKey 归属到具体会话；
+   * pi 自检是进程级事实，混进去会让 `runStore.setStatus(undefined, …)` 收到非法键。
+   */
+  piStatus: 'evt:piStatus',
   status: 'evt:status',
   diagnostic: 'evt:diagnostic',
   /** A34：更新过程逐行输出/状态迁移 */

@@ -130,6 +130,7 @@ const api: PiApi = {
     onRecord: (cb) => on(IPC_EVENT_CHANNELS.record, cb),
     onExtUi: (cb) => on(IPC_EVENT_CHANNELS.extui, cb),
     onStatus: (cb) => on(IPC_EVENT_CHANNELS.status, cb),
+    onPiStatus: (cb) => on(IPC_EVENT_CHANNELS.piStatus, cb),
     onDiagnostic: (cb) => on(IPC_EVENT_CHANNELS.diagnostic, cb),
     onPiUpdate: (cb) => on(IPC_EVENT_CHANNELS.piUpdate, cb),
     onPkgInstall: (cb) => on(IPC_EVENT_CHANNELS.pkgInstall, cb),
