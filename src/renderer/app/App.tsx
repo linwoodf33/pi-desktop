@@ -35,6 +35,7 @@ import {
   switchModel
 } from '../lib/actions'
 import { getApi, subscribeEvents } from '../lib/client'
+import { resolvePiDisplayPhase } from '../lib/pi-phase'
 import { initialChatState } from '../lib/reducer'
 import { useAppliedChatFont } from '../lib/chat-font'
 import { useAppliedTheme } from '../lib/theme'
@@ -227,7 +228,8 @@ export function App() {
   const chat = selectedId === undefined ? initialChatState : (chats[selectedId] ?? initialChatState)
   const phase = selectedId === undefined ? 'idle' : (phases[selectedId] ?? 'idle')
   const piStatus = bridge.phase === 'ok' ? bridge.boot.piStatus : undefined
-  const piReady = piStatus?.state === 'ok'
+  // A48 修正：`unknown` / 启动信息未到是「检测中」，不是「需要安装」
+  const piPhase = resolvePiDisplayPhase(piStatus)
 
   const openDialog = (): void => {
     setDialogOpen(true)
@@ -341,7 +343,7 @@ export function App() {
           aborting={selectedId !== undefined && aborting[selectedId] === true}
           aborted={selectedId !== undefined && aborted[selectedId] === true}
           historyTruncated={selectedId !== undefined && truncated[selectedId] === true}
-          piReady={piReady}
+          piPhase={piPhase}
           locating={locating}
           models={models}
           stats={selectedId === undefined ? undefined : stats[selectedId]}

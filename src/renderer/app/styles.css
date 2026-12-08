@@ -406,6 +406,47 @@ kbd {
   background: var(--bg-panel);
 }
 
+/* A48 修正：pi 自检未完成（unknown / 启动信息未到）时的骨架。
+   与引导面板同一位置、同一内边距与节奏（标题 + 状态行 + 命令框 + 动作行），
+   尺寸对齐 ~132px，避免自检完成后面板出现时整块高度跳变。
+   刻意**不做**动画：闪动本身不该被换成另一种闪动。 */
+.onboarding-panel--skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 132px;
+  color: var(--text-faint);
+}
+
+.onboarding-panel--skeleton .onboarding-panel__title {
+  color: var(--text-faint);
+  font-weight: 500;
+}
+
+.onboarding-skeleton__row,
+.onboarding-skeleton__box,
+.onboarding-skeleton__actions {
+  display: block;
+  border-radius: 5px;
+  background: var(--bg-elevated);
+}
+
+.onboarding-skeleton__row {
+  height: 10px;
+}
+
+.onboarding-skeleton__box {
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.onboarding-skeleton__actions {
+  height: 24px;
+  width: 132px;
+  border-radius: 6px;
+}
+
 .onboarding-panel__head {
   display: flex;
   align-items: center;

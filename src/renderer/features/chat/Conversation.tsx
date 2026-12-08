@@ -8,8 +8,8 @@ import {
   type ModelInfo,
   type SessionStats
 } from '../../../shared/contracts/types'
-import { OnboardingPanel } from '../onboarding/OnboardingPanel'
 import { formatCost, formatTokens } from '../../lib/format'
+import type { PiDisplayPhase } from '../../lib/pi-phase'
 import type { ChatState } from '../../lib/reducer'
 import { installRevealHandler, type RevealTarget } from '../../lib/reveal-bridge'
 import { groupTimeline, isErrorGroup } from '../../lib/timeline'
@@ -17,6 +17,7 @@ import type { VirtualTimelineControls } from '../../lib/use-virtual-timeline'
 import { selectChatFontLevel, useAppStore } from '../../stores/appStore'
 import type { TaskItem } from '../../stores/sessionStore'
 import { Composer } from './Composer'
+import { EmptyState } from './EmptyState'
 import { Timeline } from './Timeline'
 
 /**
@@ -37,8 +38,8 @@ export interface ConversationProps {
   aborting: boolean
   aborted: boolean
   historyTruncated: boolean
-  /** pi 自检状态（未通过时给出「定位 pi」引导，A12） */
-  piReady: boolean
+  /** pi 展示形态（检测中给骨架，missing/failed 才给引导，A12 / A48 修正） */
+  piPhase: PiDisplayPhase
   locating: boolean
   /** 可选模型（`model:list`） */
   models: ModelInfo[]
@@ -80,7 +81,7 @@ export function Conversation({
   aborting,
   aborted,
   historyTruncated,
-  piReady,
+  piPhase,
   locating,
   models,
   stats,
@@ -219,7 +220,7 @@ export function Conversation({
       <div className="pane__scroll" data-testid="conversation-scroll" ref={scrollRef}>
         {task === undefined ? (
           <EmptyState
-            piReady={piReady}
+            piPhase={piPhase}
             locating={locating}
             onNewTask={onNewTask}
             onLocate={onLocate}
@@ -556,65 +557,5 @@ function ForkMenu({
         )}
       </div>
     </details>
-  )
-}
-
-/** E1 / A12：无任务时的空态与引导（定位 pi → 新建任务 → 发消息） */
-function EmptyState(props: {
-  piReady: boolean
-  locating: boolean
-  onNewTask: () => void
-  onLocate: () => void
-}) {
-  return (
-    <div className="empty empty--onboarding" data-testid="empty-state">
-      <h3 className="empty__title">开始一个任务</h3>
-      <ol className="onboarding">
-        <li
-          className={props.piReady ? 'onboarding__step onboarding__step--done' : 'onboarding__step'}
-        >
-          <span>1. 确认 pi 可用</span>
-          {props.piReady ? (
-            <span className="badge badge--ok">已就绪</span>
-          ) : (
-            <button
-              type="button"
-              className="btn"
-              disabled={props.locating}
-              onClick={props.onLocate}
-            >
-              {props.locating ? '检测中…' : '定位 pi'}
-            </button>
-          )}
-        </li>
-        {props.piReady ? null : (
-          <li className="onboarding__step onboarding__step--panel">
-            {/*
-              A48：引导面板（状态 + 一键安装 pi + 日志抽屉 + 手动兜底命令）。
-              安装能力随 S2 落地：`missingPi` 时面板给「一键安装 pi」，
-              `missingNode` 时只给手动引导（私有 Node 属 S4）。
-            */}
-            <OnboardingPanel />
-          </li>
-        )}
-        <li className="onboarding__step">
-          <span>2. 新建任务并选择工作目录</span>
-          <button
-            type="button"
-            className="btn btn--primary"
-            data-testid="empty-new-task"
-            onClick={props.onNewTask}
-          >
-            新建任务
-          </button>
-        </li>
-        <li className="onboarding__step">
-          <span>3. 输入消息，Enter 发送（Shift+Enter 换行）</span>
-        </li>
-      </ol>
-      <p className="empty__hint">
-        会话记录以 pi 的 session JSONL 为准：左侧列表来自本地会话索引，选中即回放，不会启动子进程。
-      </p>
-    </div>
   )
 }
