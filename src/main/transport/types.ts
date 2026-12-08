@@ -102,4 +102,13 @@ export interface PiLaunchSpec {
   displayPath?: string
   /** 说明启动形态（诊断/报告用）：direct | node-shim | cmd-shim */
   launchKind?: 'direct' | 'node-shim' | 'cmd-shim'
+  /**
+   * 追加到 pi 子进程的环境（A48 S2 只做透传，**不填值**）。
+   *
+   * 用途（S4）：私有 Node 落位后要让 pi 自己也能跑 `node` —— 注入
+   * `PATH=<userData>/node;…` 与 `npm_config_cache=<userData>/npm-cache`。
+   * 约束：这只是「子进程的 env」，**绝不**写回主进程 `process.env`
+   * （那会把 Electron 自己也拐进私有运行时，且影响后续所有 spawn）。
+   */
+  env?: Record<string, string>
 }

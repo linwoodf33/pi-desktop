@@ -39,7 +39,13 @@ import type {
   PiUpdateCheckResult,
   PiUpdateEvent
 } from './update'
-import type { OnboardingEvent, OnboardingStartInput, OnboardingStateView } from './onboarding'
+import type {
+  OnboardingEvent,
+  OnboardingRunResult,
+  OnboardingStartInput,
+  OnboardingStateView
+} from './onboarding'
+import type { SeedPlanView, SeedReportView } from './seed'
 import type { Result } from './result'
 import type {
   AgentState,
@@ -121,9 +127,26 @@ export interface PiInvokeApi {
    */
   onboarding: {
     state(): Promise<Result<OnboardingStateView>>
-    start(input: OnboardingStartInput): Promise<Result<{ ok: true }>>
+    /**
+     * A48 S2：一键安装（当前只支持 `kind: 'pi'`：有 node、没 pi）。
+     *
+     * 「忙」是 `MAINTENANCE_BUSY` 错误码（与 A34 的 `PI_UPDATE_BUSY` 同义：
+     * 这条链上一次只能有一个作业），不是 `{ ok: true, accepted: false }`。
+     */
+    start(input: OnboardingStartInput): Promise<Result<OnboardingRunResult>>
     cancel(): Promise<Result<{ ok: true }>>
     dismiss(): Promise<Result<{ ok: true }>>
+    /**
+     * A48 S3：**恢复**内置技能（清 tombstone 后按判定矩阵重新落位）。
+     *
+     * 「恢复」不等于「强制覆盖」：用户改过内容（`skippedUserModified`）/ 自建同名目录
+     * （`skippedUserOwned`）的条目仍原样保留。
+     *
+     * 失败是**正常返回值**（`ok: false` + `failed[]`），不是错误码：播种失败不阻断使用。
+     * 「维护锁被别的作业占着、什么都没做」也是正常返回值，但由 `status: 'busy'` 表达 ——
+     * 调用方不得把它当成「成功但无变化」。
+     */
+    reseed(): Promise<Result<SeedReportView>>
   }
   session: {
     list(input?: { cwd?: string; cursor?: string }): Promise<Result<SessionListOutput>>
@@ -227,6 +250,12 @@ export interface PiInvokeApi {
     preview(input: SkillInstallInput): Promise<Result<SkillInstallPreview>>
     /** A32：安装到全局或项目级技能目录（默认不覆盖同名技能） */
     install(input: SkillInstallInput): Promise<Result<SkillInstallResult>>
+    /**
+     * A48 S3：内置技能播种计划（只读）。
+     *
+     * 设置页据此显示「已装 N / 跳过 M（你改过 / 你自建）」；不落盘、不写任何文件。
+     */
+    seedPlan(): Promise<Result<SeedPlanView>>
   }
   /**
    * 插件（pi package）管理（A37）。

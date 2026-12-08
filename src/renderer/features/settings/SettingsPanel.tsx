@@ -7,6 +7,7 @@ import type {
   PiSelfCheckStep
 } from '../../../shared/contracts/types'
 import { locatePi, saveSettings } from '../../lib/actions'
+import { describeSeedReport } from '../../lib/seed-report'
 import { APPROVAL_TOOL_CHOICES } from '../../lib/approval'
 import { getApi } from '../../lib/client'
 import { THEMES } from '../../../shared/contracts/theme'
@@ -15,6 +16,7 @@ import {
   APPROVAL_ALERT_MODES
 } from '../../../shared/contracts/approval-alert'
 import { CHAT_FONT_SIZES } from '../../../shared/contracts/chat-font'
+import type { SeedPlanView } from '../../../shared/contracts/seed'
 import { selectChatFontLevel, useAppStore } from '../../stores/appStore'
 
 /**
@@ -100,6 +102,10 @@ export function SettingsPanel({ config, piStatus }: SettingsPanelProps) {
     config.permission.noUi
   )
   const [permStatus, setPermStatus] = useState<PermissionStatus | undefined>(undefined)
+  // A48 S3：内置技能播种计划（只读；点「恢复内置技能」后重新拉取）
+  const [seedPlan, setSeedPlan] = useState<SeedPlanView | undefined>(undefined)
+  const [reseeding, setReseeding] = useState(false)
+  const [seedMessage, setSeedMessage] = useState<string | undefined>(undefined)
   const [saving, setSaving] = useState(false)
   const [checking, setChecking] = useState(false)
   const [check, setCheck] = useState<PiSelfCheckStatus | undefined>(piStatus)
@@ -127,7 +133,37 @@ export function SettingsPanel({ config, piStatus }: SettingsPanelProps) {
     void api.permission.status().then((result) => {
       if (result.ok) setPermStatus(result.data)
     })
+    // A48 S3：内置技能「已装 / 跳过」是只读计划，同样只在挂载时拉一次
+    void api.skills.seedPlan().then((result) => {
+      if (result.ok) setSeedPlan(result.data)
+    })
   }, [])
+
+  /**
+   * A48 S3：恢复内置技能。
+   *
+   * 行为：清掉清单内技能的 tombstone → 按判定矩阵重播。**不会**覆盖用户改过的技能，
+   * 也**不会**碰用户自建的同名目录 —— 那两条是 A48-6/§3.4 的硬约束。
+   * 结果的文案由 `describeSeedReport` 统一生成：忙 / 失败 / 全跳过都如实说出来。
+   */
+  const restoreBundledSkills = async (): Promise<void> => {
+    const api = getApi()
+    if (api === undefined || reseeding) return
+    setReseeding(true)
+    setSeedMessage(undefined)
+    try {
+      const result = await api.onboarding.reseed()
+      if (!result.ok) {
+        setSeedMessage(`恢复失败（不影响使用）：${result.error.message}`)
+        return
+      }
+      setSeedMessage(describeSeedReport(result.data))
+      const plan = await api.skills.seedPlan()
+      if (plan.ok) setSeedPlan(plan.data)
+    } finally {
+      setReseeding(false)
+    }
+  }
 
   // 扩展落后时 noUi 开关不生效（策略由扩展侧解释，旧扩展不认这个字段）
   const noUiOutdated =
@@ -412,6 +448,54 @@ export function SettingsPanel({ config, piStatus }: SettingsPanelProps) {
               审批策略在下次启动会话时随环境下发给扩展；已运行的会话保持原策略
             </span>
             <PermissionStatusView status={permStatus} />
+          </dd>
+        </div>
+      </dl>
+
+      <dl className="settings__list">
+        <div className="settings__row">
+          <dt>内置技能</dt>
+          <dd>
+            <div className="field__row">
+              <span className="badge" data-testid="settings-bundled-skills-summary">
+                {seedPlan === undefined
+                  ? '读取中…'
+                  : `已装 ${String(
+                      seedPlan.items.filter(
+                        (item) => item.action === 'noop' || item.action === 'upgrade'
+                      ).length
+                    )} 个 / 跳过 ${String(
+                      seedPlan.items.filter(
+                        (item) => item.action === 'user-owned' || item.action === 'user-modified'
+                      ).length
+                    )} 个${
+                      seedPlan.tombstones.length === 0
+                        ? ''
+                        : ` / 已删除 ${String(seedPlan.tombstones.length)} 个`
+                    }`}
+              </span>
+              <button
+                type="button"
+                className="btn"
+                data-testid="settings-bundled-skills-restore"
+                disabled={reseeding}
+                onClick={() => {
+                  void restoreBundledSkills()
+                }}
+              >
+                {reseeding ? '恢复中…' : '恢复内置技能'}
+              </button>
+            </div>
+            <span className="settings__note">
+              内置技能随安装包提供，装在 pi 的全局技能目录（`&lt;agent-dir&gt;/skills`）。
+              跳过的是「你改过内容」或「你已自建同名技能」的条目，恢复不会覆盖它们；
+              你删掉的内置技能不会在重启后自己回来，只能用这个按钮恢复。
+            </span>
+            {seedMessage === undefined ? null : (
+              <span className="settings__note" data-testid="settings-bundled-skills-message">
+                {seedMessage}
+              </span>
+            )}
           </dd>
         </div>
       </dl>

@@ -187,3 +187,28 @@ export const onboardingStartInputSchema = z
   .strict()
 
 export type OnboardingStartInput = z.infer<typeof onboardingStartInputSchema>
+
+/**
+ * `onboarding:start` 的出参（A48 S2）。
+ *
+ * 两种形态混在一个对象里，是因为 UI 需要的信息都在这里，而**错误码**属 IPC 层：
+ * - `accepted: true`：作业跑完了，`state` 是终态（`ready` / `failed`）或取消后的回落态；
+ * - `accepted: false`：作业**没有**起跑（busy / 已经是 ready / 没 node / pi 已装坏），
+ *   `reason` 说明为什么，`message` 给用户看。
+ *
+ * `manualCommand` 只在「装不成功」时出现：就是我们写进 `manual.piCommand` 的那一条，
+ * 用户可以直接粘贴（与一键安装用同一份 pin）。
+ */
+export const onboardingRunResultSchema = z.object({
+  accepted: z.boolean(),
+  reason: z.enum(['busy', 'not-needed', 'pi-unhealthy', 'no-node', 'node-unsupported']).optional(),
+  /** 终态（`accepted: false` 时也可能带：比如「已经是 ready」） */
+  state: onboardingStateNameSchema.optional(),
+  message: z.string(),
+  /** 失败时的手动兜底命令（可复制） */
+  manualCommand: z.string().optional(),
+  /** 失败时的日志尾部（已 stripAnsi + 脱敏） */
+  logTail: z.string().optional()
+})
+
+export type OnboardingRunResult = z.infer<typeof onboardingRunResultSchema>

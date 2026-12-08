@@ -1,25 +1,33 @@
 import { useEffect, useState } from 'react'
 
-import type { OnboardingStateView } from '../../../shared/contracts/onboarding'
+import type { OnboardingEvent, OnboardingStateView } from '../../../shared/contracts/onboarding'
 import { getApi } from '../../lib/client'
 
 /**
- * 首次使用引导面板（A48 **S1 只读版**）：显示状态 + 手动安装说明。
+ * 首次使用引导面板（A48）：显示状态 + 一键安装 + 手动安装说明。
  *
- * 本期**没有「安装」按钮**，也不会有 —— 主进程没有装任何东西的能力（`canAutoInstall`
- * 恒为 false）：不下载、不跑 `npm i -g`、不装 node。这里能做的只有两件事：
- * 1. 把机器事实说清楚（pi 是否就绪 / 有没有 node / 自检为什么失败）；
- * 2. 给出**可复制**的手动安装命令与官方下载页，让用户自己在终端里装。
+ * S1 只有前半部分（只读状态 + 手动命令）；S2 加上「一键安装 pi」：
+ * 主进程用 `npm i -g --ignore-scripts <pin>` 装（`onboarding:start`），
+ * 过程日志走 `evt:onboarding`，与 A34 的更新日志**同一套清洗规则**（主进程剥 ANSI +
+ * 脱敏），所以这里直接渲染文本，不做任何字符串处理。
  *
- * 为什么命令与下载地址都由主进程给（`view.manual`）：包名与版本 pin 是「我们认定要装的
- * 东西」，S2 的一键安装会用同一份 pin。renderer 自己拼字符串就会出现「点按钮装 1.2.3、
- * 手动命令装 latest」的分裂。
+ * 能力边界（刻意显示得不含糊）：
+ * - `missingPi` → 有 node、没 pi：给「一键安装 pi」；
+ * - `missingNode` → 连 node 都没有：**没有**安装按钮（私有 Node 属 S4），只给手动引导；
+ * - `failed` → 磁盘上已有一份装坏的 pi：不给安装按钮（不自动重装）。
+ *
+ * 命令与下载地址都由主进程给（`view.manual`）：包名与版本 pin 是「我们认定要装的东西」，
+ * 一键安装用的是同一份 pin。renderer 自己拼字符串就会出现
+ * 「点按钮装 1.7.0、手动命令装 latest」的分裂。
  */
 
 /** 复制反馈保留时长（避免一直显示「已复制」） */
 const COPY_FEEDBACK_MS = 1_500
 
-type CopyTarget = 'pi' | 'node'
+/** 日志最多保留的行数（npm 输出可能上千行；与 A34 / A37 的日志抽屉同一口径） */
+const MAX_LOG_LINES = 400
+
+type CopyTarget = 'pi' | 'node' | 'manual'
 
 export interface OnboardingPanelProps {
   /** 外部（如 pi 定位成功）想让面板重新拉一次状态时递增即可 */
@@ -35,8 +43,7 @@ interface ViewState {
 /**
  * 把状态折成一句人话 + 一句下一步。
  *
- * 刻意**不**给「无法确认」这类状态加刺激性措辞：S1 没有任何自动修复能力，
- * 把话说重只会让用户去重装 pi。
+ * 刻意**不**给「无法确认」这类状态加刺激性措辞：把话说重只会让用户去重装 pi。
  */
 function describe(view: OnboardingStateView): { title: string; hint: string } {
   switch (view.state) {
@@ -48,7 +55,9 @@ function describe(view: OnboardingStateView): { title: string; hint: string } {
     case 'missingPi':
       return {
         title: '没有找到 pi',
-        hint: '在终端里执行下面的命令安装，装完后点「重新检测」。'
+        hint: view.canAutoInstall
+          ? '点「一键安装 pi」自动安装，装完后会自动复检；也可以复制下方命令自己装。'
+          : '在终端里执行下面的命令安装，装完后点「重新检测」。'
       }
     case 'missingNode':
       return {
@@ -61,10 +70,11 @@ function describe(view: OnboardingStateView): { title: string; hint: string } {
         hint: view.pi.message ?? 'pi 存在但无法执行，请检查安装是否完整。'
       }
     case 'installing':
+      return { title: '正在安装 pi…', hint: '安装过程会实时显示在下方日志里，可以随时取消。' }
     case 'verifying':
+      return { title: '正在复检安装结果…', hint: '只有自检通过才会显示「已就绪」。' }
     case 'seeding':
-      // S1 不会出现这些态（没有安装入口）；真出现说明主进程版本与 renderer 不一致
-      return { title: '正在进行维护作业', hint: '请稍候，完成后点「重新检测」。' }
+      return { title: '正在准备内置技能', hint: '请稍候，完成后点「重新检测」。' }
     case 'checking':
       return { title: '正在检测…', hint: '' }
     default:
@@ -94,9 +104,24 @@ async function fetchOnboardingView(): Promise<ViewState> {
   return { loading: false, view: result.data }
 }
 
+/** 追加一行并裁剪到上限（丢头部只留尾部） */
+function pushLog(prev: string[], line: string): string[] {
+  const next = [...prev, line]
+  return next.length > MAX_LOG_LINES ? next.slice(next.length - MAX_LOG_LINES) : next
+}
+
 export function OnboardingPanel({ refreshToken }: OnboardingPanelProps): React.JSX.Element {
   const [state, setState] = useState<ViewState>({ loading: true })
   const [copied, setCopied] = useState<CopyTarget | undefined>(undefined)
+  /** 已发出安装请求、正在等终态（IPC 结果可能晚于事件，两边都要收敛它） */
+  const [installing, setInstalling] = useState(false)
+  /** 已发出取消请求、正在等终态：只驱动按钮禁用与文案 */
+  const [canceling, setCanceling] = useState(false)
+  /** 安装结果的人话（失败原因 / 取消提示 / 成功摘要） */
+  const [notice, setNotice] = useState<string | undefined>(undefined)
+  /** 失败后的手动兜底命令（由主进程给，与一键安装同一份 pin） */
+  const [manualCommand, setManualCommand] = useState<string | undefined>(undefined)
+  const [logLines, setLogLines] = useState<string[]>([])
 
   useEffect(() => {
     // 卸载后不得 setState（主进程响应回来时组件可能已经没了）
@@ -108,6 +133,45 @@ export function OnboardingPanel({ refreshToken }: OnboardingPanelProps): React.J
       cancelled = true
     }
   }, [refreshToken])
+
+  // 安装事件：日志流 + 终态收敛 loading + 重新拉一次真实状态。
+  // 依赖数组为空 —— 处理器只用函数式 setState，不读闭包旧值（与 UpdatePanel 同构）。
+  useEffect(() => {
+    const api = getApi()
+    if (api === undefined) return undefined
+
+    let alive = true
+    const append = (line: string): void => {
+      setLogLines((prev) => pushLog(prev, line))
+    }
+
+    const off = api.events.onOnboarding((event: OnboardingEvent) => {
+      if (!alive) return
+      if (event.phase === 'log') {
+        append(event.line)
+        return
+      }
+      // 进度只用于 S4 的下载百分比，本期没有渲染位
+      if (event.phase === 'progress') return
+      // `started` / `step-done` 带一句人话摘要，直接当成一行日志
+      if (event.phase === 'started' || event.phase === 'step-done') {
+        append(event.message)
+        return
+      }
+      append(event.message)
+      setInstalling(false)
+      setCanceling(false)
+      // 终态之后必须以主进程现算的视图为准：renderer 不自己推断「装好了」
+      void fetchOnboardingView().then((next) => {
+        if (alive) setState(next)
+      })
+    })
+
+    return () => {
+      alive = false
+      off()
+    }
+  }, [])
 
   /** 按钮用：先把 loading 打上，再拉（保留上一次的视图，避免内容闪空） */
   const refresh = (): void => {
@@ -137,8 +201,60 @@ export function OnboardingPanel({ refreshToken }: OnboardingPanelProps): React.J
     if (result.ok) setCopied(target)
   }
 
+  /**
+   * 一键安装：`onboarding:start({kind:'pi'})`。
+   *
+   * 「忙」在这里是**错误码**（`MAINTENANCE_BUSY`）：主进程那条维护链一次只跑一个作业。
+   * 连点两次不会装两遍 —— 第二次立刻带着这个码回来，这里把它原样显示给用户。
+   */
+  const runInstall = async (): Promise<void> => {
+    const api = getApi()
+    if (api === undefined) {
+      setNotice('IPC 不可用（preload 未注入）')
+      return
+    }
+    setInstalling(true)
+    setCanceling(false)
+    setNotice(undefined)
+    setManualCommand(undefined)
+    setLogLines([])
+
+    const result = await api.onboarding.start({ kind: 'pi' })
+    setInstalling(false)
+    setCanceling(false)
+
+    if (!result.ok) {
+      setNotice(`${result.error.code}：${result.error.message}`)
+      const next = await fetchOnboardingView()
+      setState(next)
+      return
+    }
+
+    setNotice(result.data.message)
+    if (result.data.manualCommand !== undefined) setManualCommand(result.data.manualCommand)
+    if (result.data.logTail !== undefined) {
+      setLogLines((prev) => pushLog(prev, result.data.logTail ?? ''))
+    }
+    // 终态事件通常已经触发过一次刷新；这里再拉一次是为了「事件丢失时状态也不落后」
+    const next = await fetchOnboardingView()
+    setState(next)
+  }
+
+  /** 取消：杀进程树由主进程负责；这里只发请求并禁用按钮，终态以事件/结果为准 */
+  const cancelInstall = async (): Promise<void> => {
+    const api = getApi()
+    if (api === undefined) return
+    setCanceling(true)
+    const result = await api.onboarding.cancel()
+    if (!result.ok) {
+      setCanceling(false)
+      setNotice(`${result.error.code}：${result.error.message}`)
+    }
+  }
+
   const view = state.view
   const detail = view === undefined ? undefined : describe(view)
+  const busy = installing || view?.state === 'installing' || view?.state === 'verifying'
 
   return (
     <section className="onboarding-panel" data-testid="onboarding-panel">
@@ -173,6 +289,57 @@ export function OnboardingPanel({ refreshToken }: OnboardingPanelProps): React.J
         </>
       )}
 
+      {view === undefined ? null : (
+        <div className="onboarding-panel__actions">
+          {view.canAutoInstall && !busy ? (
+            <button
+              type="button"
+              className="btn btn--primary btn--small"
+              data-testid="onboarding-install"
+              onClick={() => {
+                void runInstall()
+              }}
+            >
+              一键安装 pi
+            </button>
+          ) : null}
+          {busy ? (
+            <button
+              type="button"
+              className="btn btn--ghost btn--small"
+              data-testid="onboarding-cancel"
+              disabled={canceling}
+              onClick={() => {
+                void cancelInstall()
+              }}
+            >
+              {canceling ? '取消中…' : '取消安装'}
+            </button>
+          ) : null}
+        </div>
+      )}
+
+      {notice === undefined ? null : (
+        <p className="onboarding-panel__notice" data-testid="onboarding-notice">
+          {notice}
+        </p>
+      )}
+
+      {manualCommand === undefined ? null : (
+        <div className="onboarding-panel__cmd">
+          <code data-testid="onboarding-manual-command">{manualCommand}</code>
+          <button
+            type="button"
+            className="btn btn--ghost"
+            onClick={() => {
+              void copy('manual', manualCommand)
+            }}
+          >
+            {copied === 'manual' ? '已复制' : '复制命令'}
+          </button>
+        </div>
+      )}
+
       {view !== undefined && view.state === 'missingNode' ? (
         <div className="onboarding-panel__cmd">
           <code>{view.manual.nodeUrl}</code>
@@ -204,10 +371,22 @@ export function OnboardingPanel({ refreshToken }: OnboardingPanelProps): React.J
             </button>
           </div>
           <p className="empty__hint">
-            本版本还不会自动安装（后续版本提供一键安装）。安装说明见 {view.manual.docsUrl}。
+            {view.state === 'missingNode'
+              ? '本版本还不会自动安装 Node.js；请按上面的地址安装后，再安装 pi。'
+              : `也可以在终端里手动安装。安装说明见 ${view.manual.docsUrl}`}
           </p>
         </>
       ) : null}
+
+      {/*
+        日志抽屉：**复用 A34 的 `.update__log` 样式**（等宽、保留换行、只留尾部可视区）。
+        内容由主进程剥过 ANSI 并脱敏，这里不做任何字符串处理。
+      */}
+      {logLines.length === 0 ? null : (
+        <pre className="update__log" data-testid="onboarding-log">
+          {logLines.join('\n')}
+        </pre>
+      )}
     </section>
   )
 }

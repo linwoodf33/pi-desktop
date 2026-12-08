@@ -443,7 +443,14 @@ export class LocalTransport implements PiTransport {
       // §7 约束 11：shell:false + 数组参数
       shell: false,
       windowsHide: true,
-      env: buildChildEnv(this.baseEnv, opts.env),
+      // A48：launch spec 的 env（S4 的私有 Node PATH）先叠，通道自己的 env 后叠 ——
+      // 会话级覆盖优先于「安装形态」的默认值；两者都不写进主进程 process.env
+      env: buildChildEnv(
+        this.baseEnv,
+        this.launch.env === undefined && opts.env === undefined
+          ? undefined
+          : { ...this.launch.env, ...opts.env }
+      ),
       stdio: ['pipe', 'pipe', 'pipe']
     }
     if (this.launch.windowsVerbatimArguments) spawnOptions['windowsVerbatimArguments'] = true

@@ -1,6 +1,7 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, shell } from 'electron'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 
 import { IPC_EVENT_CHANNELS, type EventChannel } from '../shared/ipc-channels'
 import type { ExtUiEvent, StatusEvent } from '../shared/contracts/types'
@@ -24,13 +25,22 @@ import {
   type PiUpdateService
 } from './services/pi-update'
 import { createPiPackageCatalog } from './services/pi-package-catalog'
-import { createPiPackageInstaller } from './services/pi-package-installer'
+import { createPiPackageInstaller, type PiPackageInstaller } from './services/pi-package-installer'
+import {
+  describeActiveMaintenance,
+  type ActiveMaintenance,
+  type MaintenanceParticipant
+} from './services/maintenance-activity'
 import { createMaintenanceLock } from './services/maintenance-lock'
 import {
   createFileOnboardingState,
   createNodeProbe,
-  createOnboardingService
+  createOnboardingService,
+  type OnboardingSeedStatus,
+  type OnboardingService
 } from './services/onboarding'
+import { createSeedWiring } from './services/skill-seed-wiring'
+import { createSkillSeeder, type SeedReport, type SeedState } from './services/skill-seeder'
 import { readSessionAgent } from './services/session-agent'
 import { createSessionDelete } from './services/session-delete'
 import { createSessionHistory } from './services/session-history'
@@ -52,8 +62,48 @@ let mainWindow: BrowserWindow | null = null
 let activeServices: { sessionService: SessionService; connection: LocalConnection } | null = null
 /** A34：更新服务（`before-quit` 需要读它判断是否有更新正在跑） */
 let activePiUpdate: PiUpdateService | null = null
-/** 用户已确认「更新中继续退出」：置 true 后 `before-quit` 不再拦截，避免弹窗死循环 */
+/** A37：插件安装服务（维护链的一环，`before-quit` 同样要看它） */
+let activePkgInstaller: PiPackageInstaller | null = null
+/** A48：首次引导安装（维护链的一环） */
+let activeOnboarding: OnboardingService | null = null
+/** 用户已确认「维护作业中继续退出」：置 true 后 `before-quit` 不再拦截，避免弹窗死循环 */
 let allowQuit = false
+
+/**
+ * A48：整条维护链（`pi update` / `pi install` / 引导安装）的统一判定。
+ *
+ * 为什么不再只看 `piUpdate.isRunning()`：三者都会**替换或新增可执行文件 / 全局目录**
+ * （更新动 pi 本体，安装插件动 pi 的受管目录，引导安装连 node 路径都可能变）。
+ * 维护作业期间退出，和 A34 当初「更新中退出」是同一类风险：装出半个东西。
+ *
+ * 判定本身是纯函数（`services/maintenance-activity.ts`，单测覆盖三种作业与优先级），
+ * 这里只负责按「更新 → 插件 → 引导」接线。
+ */
+function activeMaintenance(): ActiveMaintenance | null {
+  const participants: MaintenanceParticipant[] = []
+  if (activePiUpdate !== null) {
+    participants.push({
+      kind: 'pi-update',
+      isRunning: () => activePiUpdate?.isRunning() === true,
+      cancel: () => activePiUpdate?.cancel()
+    })
+  }
+  if (activePkgInstaller !== null) {
+    participants.push({
+      kind: 'pkg-install',
+      isRunning: () => activePkgInstaller?.isRunning() === true,
+      cancel: () => activePkgInstaller?.cancel()
+    })
+  }
+  if (activeOnboarding !== null) {
+    participants.push({
+      kind: 'onboarding',
+      isRunning: () => activeOnboarding?.isRunning() === true,
+      cancel: () => activeOnboarding?.cancel()
+    })
+  }
+  return describeActiveMaintenance(participants)
+}
 
 /** main → renderer 事件推送；窗口未就绪时静默丢弃（事件是流式的，不需要补发） */
 function emitEvent(channel: EventChannel, payload: unknown): void {
@@ -220,9 +270,20 @@ function bootstrappedWindow(): void {
     piAvailable: () => piLocator.launch() !== undefined
   })
 
+  /**
+   * A48 S3：内置技能根。
+   *
+   * 打包后是 `extraResources` 落位的 `<install>/resources/skills`；开发态是仓库里的
+   * `resources/skills`（同一份内容，构建脚本生成的 manifest.json 已提交）。
+   */
+  const seedRoot = app.isPackaged
+    ? join(process.resourcesPath, 'skills')
+    : join(app.getAppPath(), 'resources', 'skills')
+
   // A18：agent 目录。`--agent` 是否可用由 `pi --help` 探测（60s 缓存），
   // 未定位到 pi 时退回「不支持」，UI 就不显示 agent 选择器。
-  const skillCatalog = createSkillCatalog()
+  // A48 S3：把 seedRoot 交给 catalog，用于把「我们播的」标成 origin: 'bundled'。
+  const skillCatalog = createSkillCatalog({ seedRoot })
 
   const agentCatalog = createAgentCatalog({
     launch: () => piLocator.launch(),
@@ -289,10 +350,96 @@ function bootstrappedWindow(): void {
   const onboardingStateFile = createFileOnboardingState(
     join(app.getPath('userData'), 'onboarding.json')
   )
+
+  /**
+   * A48 S3：内置技能播种状态（`<userData>/seed-skills.json`）。
+   *
+   * 与 onboarding 的「一次性事实」分开存：这份文件里 tombstone 是**用户意图**，
+   * 丢了就等于用户删掉的技能会复活，所以读失败时按「没有 tombstone」保守处理
+   * （宁可少播一次，也不要在用户没同意时删/改东西）。
+   */
+  const seedStateFile = join(app.getPath('userData'), 'seed-skills.json')
+  const seedStateStore = {
+    read: async (): Promise<SeedState | undefined> => {
+      try {
+        return JSON.parse(await readFile(seedStateFile, 'utf8')) as SeedState
+      } catch {
+        return undefined
+      }
+    },
+    write: async (next: SeedState): Promise<void> => {
+      await mkdir(dirname(seedStateFile), { recursive: true })
+      await writeFile(seedStateFile, JSON.stringify(next, null, 2), 'utf8')
+    }
+  }
+
+  const skillSeeder = createSkillSeeder({
+    source: {
+      root: seedRoot,
+      manifestPath: join(seedRoot, 'manifest.json'),
+      bundledVersion: app.getVersion()
+    },
+    agentDir: () => skillCatalog.agentDir(),
+    readState: () => seedStateStore.read(),
+    writeState: (next) => seedStateStore.write(next),
+    // 播种也会写 `<agentDir>/skills`：与更新 / 插件安装 / 引导安装共用同一把锁
+    lock: maintenanceLock
+  })
+
+  /** 最近一次播种结果（`seedStatus()` 的 updated / lastError 来源） */
+  let lastSeedReport: SeedReport | undefined
+
+  /** 记下最近一次结果（`seedStatus()` 的 updated / lastError 来源），失败只 log */
+  const recordSeedReport = (report: SeedReport): SeedReport => {
+    lastSeedReport = report
+    if (report.status === 'busy') {
+      console.warn('[skills] 内置技能：', report.message)
+    } else if (!report.ok) {
+      console.error('[skills] 内置技能播种失败（不影响使用）', report.message)
+    }
+    return report
+  }
+
+  /**
+   * 两条播种路径的唯一接线点（A48 S3 返工阻塞-1）：
+   * 装机后播种（尊重 tombstone）/ 设置页恢复（`restoreAll()` = force）。
+   * 两者**刻意不共用**同一个回调 —— 共用就是上一版「恢复按钮播不回来」的原因。
+   */
+  const seedWiring = createSeedWiring(skillSeeder, recordSeedReport)
+  const runSeed = seedWiring.seedSkills
+
+  /**
+   * 播种状态 → 引导面板字段。
+   *
+   * `installed` 取 plan 里「已装且未被改动」的数量（`noop`），而不是最近一次报告的
+   * `seeded`：面板说的是**现在的磁盘事实**，不是「这一轮干了什么」。
+   */
+  const seedStatus = async (): Promise<OnboardingSeedStatus> => {
+    const plan = await skillSeeder.plan()
+    const conflicts = plan.items
+      .filter((item) => item.action === 'user-owned' || item.action === 'user-modified')
+      .map((item) => item.name)
+    const status: OnboardingSeedStatus = {
+      bundledVersion: plan.bundledVersion,
+      installed: plan.items.filter((item) => item.action === 'noop' || item.action === 'upgrade')
+        .length,
+      updated: (lastSeedReport?.seeded.length ?? 0) + (lastSeedReport?.upgraded.length ?? 0),
+      skippedByConflict: conflicts.length,
+      suppressed: plan.items.filter((item) => item.action === 'suppressed').length,
+      conflictNames: conflicts
+    }
+    if (lastSeedReport !== undefined && !lastSeedReport.ok) {
+      const error = lastSeedReport.message
+      if (error !== undefined) status.lastError = error
+    }
+    return status
+  }
+
   const onboarding = createOnboardingService({
     platform: process.platform,
     env: process.env,
-    locatePi: () => piLocator.locate(config().piCommand),
+    // A48 S2：显式路径用于「装完后按 npm prefix 再找一次」；省略时仍走配置里的 piCommand
+    locatePi: (explicitPath) => piLocator.locate(explicitPath ?? config().piCommand),
     probeNode: createNodeProbe({ platform: process.platform, env: process.env }),
     readState: () => onboardingStateFile.read(),
     writeState: (next) => onboardingStateFile.write(next),
@@ -302,8 +449,17 @@ function bootstrappedWindow(): void {
         if (!win.isDestroyed()) win.webContents.send(IPC_EVENT_CHANNELS.onboarding, event)
       }
     },
-    lock: maintenanceLock
+    lock: maintenanceLock,
+    // A48 S3：装完 pi 后播种（失败不阻断）；设置页读 plan 展示「已装 N / 跳过 M」
+    seedSkills: seedWiring.seedSkills,
+    // 设置页「恢复内置技能」：与装机路径分开接线（见 OnboardingDeps.restoreSkills 注释）
+    restoreSkills: seedWiring.restoreSkills,
+    seedStatus
   })
+
+  // `before-quit` 与「维护链忙」判定要读它们（模块级，见 activeMaintenance）
+  activePkgInstaller = pkgInstaller
+  activeOnboarding = onboarding
 
   const router = createRouter(
     {
@@ -326,8 +482,10 @@ function bootstrappedWindow(): void {
       },
       // A34：检测/执行/取消更新（执行期间 gate 住 session:create / session:resume）
       piUpdate,
-      // A48：引导只读状态（`onboarding:state`；安装通道留到 S2）
+      // A48：引导（state / start / cancel / dismiss / reseed）
       onboarding,
+      // A48 S3：内置技能播种计划（设置页「已装 N / 跳过 M」；只读）
+      skillSeeder,
       // A37：插件清单 + 安装/预览/取消（安装与更新互斥）
       pkgCatalog,
       pkgInstaller,
@@ -360,6 +518,19 @@ function bootstrappedWindow(): void {
   // 启动即做一次 pi 自检（§3.3）：结果通过 app:getBoot / pi:locate 暴露
   void piLocator.locate(config().piCommand).catch((error: unknown) => {
     console.error('[pi] 自检失败', error instanceof Error ? error.message : error)
+  })
+
+  /**
+   * A48 S3：启动后播种内置技能（§3.3(c) 第 1、3 条）。
+   *
+   * 无条件跑一次：判定矩阵是幂等的（`noop` 时零写入），而「桌面端升级后首次启动」
+   * 恰好靠它完成升级（标记里的 version 与 manifest 比较）。失败只 log，不阻塞窗口。
+   */
+  void runSeed().catch((error: unknown) => {
+    console.error(
+      '[skills] 播种流程异常（不影响使用）',
+      error instanceof Error ? error.message : error
+    )
   })
 
   const mainDir = __dirname
@@ -421,29 +592,32 @@ if (!gotSingleInstanceLock) {
   })
 
   /**
-   * A34：更新进行中退出要先问一次。
+   * A34 / A48：维护作业（更新 / 插件安装 / 引导安装）进行中退出要先问一次。
    *
    * `before-quit` 里**不能** await（Electron 会忽略返回值直接继续退出），所以：
    * 先同步 `preventDefault()`，再在异步回调里弹窗；选「继续退出」时置 `allowQuit`
-   * （否则 `app.quit()` 会再次进入本回调、再次弹窗），并先 `cancel()` 结束安装进程。
+   * （否则 `app.quit()` 会再次进入本回调、再次弹窗），并先 `cancel()` 结束作业进程。
+   *
+   * A48 S2 把判定从「只看更新」扩到 `activeMaintenance()`（整条维护链）：
+   * 三种作业对磁盘的破坏性相同，退出保护不该只有更新享受。
    */
   app.on('before-quit', (event) => {
-    const piUpdate = activePiUpdate
-    if (piUpdate !== null && piUpdate.isRunning() && !allowQuit) {
+    const maintenance = activeMaintenance()
+    if (maintenance !== null && !allowQuit) {
       event.preventDefault()
       void (async () => {
         const choice = await dialog.showMessageBox({
           type: 'warning',
-          title: 'pi 正在更新',
-          message: '更新正在执行，退出可能导致安装不完整',
-          detail: '建议等更新结束后再退出。若继续退出，将先尝试结束更新进程。',
+          title: maintenance.title,
+          message: maintenance.message,
+          detail: '建议等作业结束后再退出。若继续退出，将先尝试结束该作业的进程。',
           buttons: ['继续退出', '取消'],
           defaultId: 1,
           cancelId: 1
         })
         if (choice.response !== 0) return
         allowQuit = true
-        piUpdate.cancel()
+        maintenance.cancel()
         shutdownServices()
         app.quit()
       })()

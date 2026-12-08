@@ -665,3 +665,41 @@ describe('JsonlReader 与 transport 协作：U+2028 不切分', () => {
     expect(seen).toEqual([{ t: 'a\u2029b' }])
   })
 })
+
+/* ------------------------------------------------------------------ *
+ * A48 S2：`PiLaunchSpec.env` 透传（为 S4 的私有 Node PATH 铺路）
+ * ------------------------------------------------------------------ */
+
+describe('PiLaunchSpec.env 透传', () => {
+  it('launch 的 env 合并进子进程；会话 env 后叠优先；主进程 env 不被改写', async () => {
+    const child = new FakeChild()
+    const spawnImpl = vi.fn(() => child)
+    const transport = new LocalTransport({
+      channelId: 'test#launch-env',
+      launch: {
+        command: 'pi',
+        prefixArgs: [],
+        env: { PI_LAUNCH_NODE_DIR: '/private/node', PATH: '/launch/bin' }
+      },
+      spawnImpl: spawnImpl as never,
+      baseEnv: { PATH: '/base/bin', KEEP: '1' },
+      startTimeoutMs: 1000
+    })
+
+    const pending = transport.start({ cwd: '/work', env: { PATH: '/session/bin' } })
+    child.emit('spawn')
+    await pending
+
+    const [, , options] = spawnImpl.mock.calls[0] as unknown as [
+      string,
+      string[],
+      { env: Record<string, string> }
+    ]
+    expect(options.env['PI_LAUNCH_NODE_DIR']).toBe('/private/node')
+    // 会话级覆盖优先于安装形态的默认值
+    expect(options.env['PATH']).toBe('/session/bin')
+    expect(options.env['KEEP']).toBe('1')
+    // **绝不**写回主进程：那会把 Electron 自己也拐进私有运行时
+    expect(process.env['PI_LAUNCH_NODE_DIR']).toBeUndefined()
+  })
+})

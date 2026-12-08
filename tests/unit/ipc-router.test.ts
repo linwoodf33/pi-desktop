@@ -35,6 +35,7 @@ import { createSessionIndex, type SessionIndex } from '../../src/main/services/s
 import type { SessionService } from '../../src/main/services/session-service'
 import { realpathNative } from '../../src/main/services/realpath-native'
 import { createWorkspaceResolver } from '../../src/main/services/workspace-resolver'
+import type { OnboardingService } from '../../src/main/services/onboarding'
 import type { PiLaunchSpec } from '../../src/main/transport/types'
 import { IPC_INVOKE_CHANNELS, type InvokeChannel } from '../../src/shared/ipc-channels'
 import { IpcFailure } from '../../src/shared/contracts/result'
@@ -1101,4 +1102,141 @@ describe('A43 连接器（MCP）', () => {
     // 邻居没被启动（只测这一台的证据：坏地址的邻居不影响结论）
     expect(JSON.stringify(data)).not.toContain('neighbour')
   }, 20_000)
+})
+
+/* ------------------------------------------------------------------ *
+ * A48 S2：引导安装与「维护链忙」门禁（I48-4 / onboarding:start 映射）
+ * ------------------------------------------------------------------ */
+
+/** 组装一个「只关心 onboarding 门禁」的 router（其余依赖与 buildRouter 同源） */
+function buildOnboardingRouter(onboarding: OnboardingService): IpcRouter {
+  const sessionService = stubSessionService()
+  return createRouter({
+    configStore: createConfigStore(),
+    sessionIndex: createSessionIndex({ sessionDir: () => 'C:/nonexistent-pi-sessions' }),
+    piLocator: createPiLocator(),
+    sessionService,
+    fsBridge: createFsBridge({ showOpenDialog: () => Promise.reject(new Error('不应弹目录')) }),
+    sessionHistory: createSessionHistory({ sessionRoot: () => 'C:/nonexistent-pi-sessions' }),
+    modelConfigStore: createModelConfigStore({ agentDir: 'C:/nonexistent-pi-agent' }),
+    agentCatalog: createAgentCatalog({}),
+    skillCatalog: createSkillCatalog({}),
+    artifacts: createArtifactsService({
+      resolver: createWorkspaceResolver({
+        liveCwd: () => undefined,
+        liveCwds: () => [],
+        sessionRoot: () => 'C:/nonexistent-pi-sessions'
+      }),
+      openPath: () => Promise.resolve(''),
+      audit: createAuditLog({ sink: () => {} })
+    }),
+    sessionDelete: { remove: () => Promise.reject(new Error('不应删除')) },
+    onboarding
+  })
+}
+
+function stubOnboarding(overrides: Partial<OnboardingService> = {}): OnboardingService {
+  const unexpected = (): Promise<never> => Promise.reject(new Error('该引导方法不应被调用'))
+  return {
+    state: unexpected,
+    start: unexpected,
+    cancel: () => {},
+    dismiss: unexpected,
+    // A48 S3：重播内置技能（本文件的用例都不走它，保持「不应被调用」）
+    reseed: unexpected,
+    isRunning: () => false,
+    activeJobId: () => undefined,
+    ...overrides
+  }
+}
+
+describe('A48：引导安装期间的门禁与 handler 映射', () => {
+  it('I48-4：安装进行中 session:create → MAINTENANCE_BUSY（会话方法未被调用）', async () => {
+    const router = buildOnboardingRouter(
+      stubOnboarding({ isRunning: () => true, activeJobId: () => 'onboarding-1' })
+    )
+
+    const result = await router.dispatch(IPC_INVOKE_CHANNELS.sessionCreate, {
+      cwd: 'C:/work',
+      name: '任务一'
+    })
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error.code).toBe('MAINTENANCE_BUSY')
+    expect(result.error.message).toContain('安装')
+  })
+
+  it('onboarding:start 的「忙」映射成 MAINTENANCE_BUSY，失败作业原样返回结果', async () => {
+    const busy = buildOnboardingRouter(
+      stubOnboarding({
+        start: () =>
+          Promise.resolve({ accepted: false, reason: 'busy' as const, message: '已有引导安装任务' })
+      })
+    )
+    const busyResult = await busy.dispatch(IPC_INVOKE_CHANNELS.onboardingStart, { kind: 'pi' })
+    expect(busyResult.ok).toBe(false)
+    if (!busyResult.ok) expect(busyResult.error.code).toBe('MAINTENANCE_BUSY')
+
+    // 无 node = S4 的范围，不能报成「安装失败」
+    const noNode = buildOnboardingRouter(
+      stubOnboarding({
+        start: () =>
+          Promise.resolve({ accepted: false, reason: 'no-node' as const, message: '没有 Node.js' })
+      })
+    )
+    const noNodeResult = await noNode.dispatch(IPC_INVOKE_CHANNELS.onboardingStart, {
+      kind: 'pi'
+    })
+    expect(noNodeResult.ok).toBe(false)
+    if (!noNodeResult.ok) expect(noNodeResult.error.code).toBe('NOT_IMPLEMENTED')
+
+    // 作业确实跑过（npm 退出码非零）：这是正常结果，要在 data 里带出去
+    const failedRun = buildOnboardingRouter(
+      stubOnboarding({
+        start: () =>
+          Promise.resolve({
+            accepted: true,
+            state: 'failed' as const,
+            message: 'npm 安装失败（退出码 1）',
+            manualCommand: 'npm i -g --ignore-scripts x@1.0.0'
+          })
+      })
+    )
+    const failedResult = await failedRun.dispatch(IPC_INVOKE_CHANNELS.onboardingStart, {
+      kind: 'pi'
+    })
+    expect(failedResult.ok).toBe(true)
+    if (failedResult.ok) {
+      const data = failedResult.data as { manualCommand?: string }
+      expect(data.manualCommand).toBe('npm i -g --ignore-scripts x@1.0.0')
+    }
+  })
+
+  it('onboarding:cancel / onboarding:dismiss 委托给服务并返回 ok', async () => {
+    let canceled = 0
+    let dismissed = 0
+    const router = buildOnboardingRouter(
+      stubOnboarding({
+        cancel: () => {
+          canceled += 1
+        },
+        dismiss: () => {
+          dismissed += 1
+          return Promise.resolve()
+        }
+      })
+    )
+
+    expect(await router.dispatch(IPC_INVOKE_CHANNELS.onboardingCancel, {})).toEqual({
+      ok: true,
+      data: { ok: true }
+    })
+    expect(await router.dispatch(IPC_INVOKE_CHANNELS.onboardingDismiss, {})).toEqual({
+      ok: true,
+      data: { ok: true }
+    })
+    expect(canceled).toBe(1)
+    expect(dismissed).toBe(1)
+  })
 })

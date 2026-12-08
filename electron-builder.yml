@@ -15,6 +15,14 @@ files:
   - '!**/*.map'
   - '!**/*.d.ts'
   - '!**/node_modules/@types/**'
+# A48 S3：内置技能随包分发（`extraResources`，**不进 asar**）。
+# 为什么不用 files：技能目录里将来会有 scripts/assets，asar 内的文件不可执行、pi 拿到的
+# 也不是真实路径（模型要能 read/bash 它）。extraResources 给一个普通只读目录即可。
+# 内容由 `scripts/build-skill-bundle.mjs` 在 `npm run package` / `package:dist` 前校验：
+# 体积 / 文件数 / 许可黑名单 / NOTICE 登记 / 安装指令（A48-11）。
+extraResources:
+  - from: resources/skills
+    to: skills
 # A11（干净 Windows 10/11 x64 装完即启动，不要求预装 Node）：
 # 除了 `dir`（解包目录，供 E2E / 无 Node 环境冒烟用），额外产出 NSIS 安装包。
 # 仍然**不签名**：签名/公证排到正式发布（M6 之后），A11 只验证安装即启动。

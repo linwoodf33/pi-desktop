@@ -29,6 +29,8 @@ describe('IPC 通道白名单（§5.4）', () => {
         'onboarding:start',
         'onboarding:cancel',
         'onboarding:dismiss',
+        // A48 S3：重播内置技能（设置页「恢复内置技能」）
+        'onboarding:reseed',
         'session:list',
         // M3 补充：§5.4 缺「选中历史会话只回放 JSONL」的通道（§6.1 第 4 步）
         'session:history',
@@ -61,6 +63,8 @@ describe('IPC 通道白名单（§5.4）', () => {
         // A32 补充：技能预览 / 安装（URL）
         'skills:preview',
         'skills:install',
+        // A48 S3：内置技能播种计划（只读）
+        'skills:seedPlan',
         // A37 补充：插件清单/预览/安装/取消
         'pkg:list',
         'pkg:preview',

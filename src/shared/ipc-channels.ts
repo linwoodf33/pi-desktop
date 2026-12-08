@@ -29,6 +29,8 @@ export const IPC_INVOKE_CHANNELS = {
   onboardingCancel: 'onboarding:cancel',
   /** A48：「以后再说」：只记 dismissedAt，不改机器 */
   onboardingDismiss: 'onboarding:dismiss',
+  /** A48 S3：手动重播内置技能（设置页「恢复内置技能」）；失败不阻断 */
+  onboardingReseed: 'onboarding:reseed',
   sessionList: 'session:list',
   /** M3 补充：只读回放会话 JSONL（§5.4 注；不启动子进程，§6.1 第 4 步） */
   sessionHistory: 'session:history',
@@ -69,6 +71,8 @@ export const IPC_INVOKE_CHANNELS = {
   /** A32：从 URL 预览/安装公开技能（预览不落盘） */
   skillsPreview: 'skills:preview',
   skillsInstall: 'skills:install',
+  /** A48 S3：内置技能播种计划（只读，设置页展示「已装 N / 跳过 M」） */
+  skillsSeedPlan: 'skills:seedPlan',
   /** A37：读 settings.json + package.json 的只读插件清单 */
   pkgList: 'pkg:list',
   /** A37：npm 源查 registry 元数据（失败不阻断安装） */

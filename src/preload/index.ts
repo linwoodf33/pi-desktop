@@ -47,7 +47,9 @@ const api: PiApi = {
     state: () => invoke(IPC_INVOKE_CHANNELS.onboardingState, {}),
     start: (input) => invoke(IPC_INVOKE_CHANNELS.onboardingStart, input),
     cancel: () => invoke(IPC_INVOKE_CHANNELS.onboardingCancel, {}),
-    dismiss: () => invoke(IPC_INVOKE_CHANNELS.onboardingDismiss, {})
+    dismiss: () => invoke(IPC_INVOKE_CHANNELS.onboardingDismiss, {}),
+    // A48 S3：重播内置技能（设置页「恢复内置技能」）
+    reseed: () => invoke(IPC_INVOKE_CHANNELS.onboardingReseed, {})
   },
   session: {
     list: (input) => invoke(IPC_INVOKE_CHANNELS.sessionList, input ?? {}),
@@ -69,7 +71,9 @@ const api: PiApi = {
   skills: {
     list: (input) => invoke(IPC_INVOKE_CHANNELS.skillsList, input ?? {}),
     preview: (input) => invoke(IPC_INVOKE_CHANNELS.skillsPreview, input),
-    install: (input) => invoke(IPC_INVOKE_CHANNELS.skillsInstall, input)
+    install: (input) => invoke(IPC_INVOKE_CHANNELS.skillsInstall, input),
+    // A48 S3：内置技能播种计划（只读，不落盘）
+    seedPlan: () => invoke(IPC_INVOKE_CHANNELS.skillsSeedPlan, {})
   },
   pkg: {
     list: (input) => invoke(IPC_INVOKE_CHANNELS.pkgList, input ?? {}),

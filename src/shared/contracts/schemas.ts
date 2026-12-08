@@ -389,6 +389,8 @@ export const invokeInputSchemas = {
   [IPC_INVOKE_CHANNELS.onboardingStart]: onboardingStartInputSchema,
   [IPC_INVOKE_CHANNELS.onboardingCancel]: emptyInputSchema,
   [IPC_INVOKE_CHANNELS.onboardingDismiss]: emptyInputSchema,
+  // A48 S3：重播内置技能（无入参；tombstone 清理与落位全在服务层）
+  [IPC_INVOKE_CHANNELS.onboardingReseed]: emptyInputSchema,
   [IPC_INVOKE_CHANNELS.sessionList]: sessionListInputSchema,
   [IPC_INVOKE_CHANNELS.sessionHistory]: sessionHistoryInputSchema,
   [IPC_INVOKE_CHANNELS.sessionCreate]: sessionCreateInputSchema,
@@ -416,6 +418,8 @@ export const invokeInputSchemas = {
   [IPC_INVOKE_CHANNELS.skillsList]: agentsListInputSchema,
   [IPC_INVOKE_CHANNELS.skillsPreview]: skillInstallInputSchema,
   [IPC_INVOKE_CHANNELS.skillsInstall]: skillInstallInputSchema,
+  // A48 S3：播种计划（只读）
+  [IPC_INVOKE_CHANNELS.skillsSeedPlan]: emptyInputSchema,
   [IPC_INVOKE_CHANNELS.pkgList]: pkgListInputSchema,
   [IPC_INVOKE_CHANNELS.pkgPreview]: pkgPreviewInputSchema,
   [IPC_INVOKE_CHANNELS.pkgInstall]: pkgInstallInputSchema,

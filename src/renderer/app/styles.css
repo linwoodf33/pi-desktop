@@ -455,6 +455,22 @@ kbd {
   word-break: break-all;
 }
 
+/* A48 S2：安装 / 取消按钮行（与上面的「可复制一行」保持同一间距节奏） */
+.onboarding-panel__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* 安装结果的一句话（失败原因 / 取消提示 / 成功摘要） */
+.onboarding-panel__notice {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--text-dim);
+  word-break: break-word;
+}
+
 /* ---------------------------------------------------------------- 任务列表 */
 
 .task-list {

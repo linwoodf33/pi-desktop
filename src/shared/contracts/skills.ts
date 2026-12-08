@@ -13,6 +13,16 @@ export const skillSummarySchema = z.object({
   /** 定义所在目录的分段（相对扫描根），供树状分组 */
   group: z.array(z.string()),
   scope: z.enum(['global', 'project']),
+  /**
+   * A48：来源标注，**仅用于 UI 展示**，不参与 pi 的加载与优先级。
+   *
+   * - `bundled`：由本客户端播种（目录里有我们的 `.pi-desktop-seed.json`，且名字在 manifest 里）
+   * - `user`：用户自己装/自己写的全局技能
+   * - `project`：项目级 `.pi/skills` / `.agents/skills`
+   *
+   * 可选是为了兼容旧 payload；新版本主进程总会带上。
+   */
+  origin: z.enum(['bundled', 'user', 'project']).optional(),
   /** SKILL.md 绝对路径（诊断用；不返回正文） */
   file: z.string()
 })

@@ -1,0 +1,4 @@
+{
+  "comment": "R13 豁免列表：SKILL.md 中出现 Install: / npm install -g / pip install 时，只有在这里显式登记的技能才允许进包。默认必须为空 —— 内置技能不应诱导模型自主安装依赖。",
+  "allowedSkills": []
+}

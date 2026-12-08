@@ -12,8 +12,19 @@ import {
   createOnboardingService
 } from '../../src/main/services/onboarding'
 import type { OnboardingCheckEventTag, OnboardingFacts } from '../../src/main/services/onboarding'
+import type { JobChild, JobExitInfo, JobSpec } from '../../src/main/services/job-runner'
+import {
+  describeActiveMaintenance,
+  type MaintenanceParticipant
+} from '../../src/main/services/maintenance-activity'
+import {
+  createMaintenanceLock,
+  type MaintenanceLock
+} from '../../src/main/services/maintenance-lock'
+import { PINNED_PI_PACKAGE } from '../../src/main/services/pi-installer'
 import { ONBOARDING_STATES, onboardingEventSchema } from '../../src/shared/contracts/onboarding'
 import type {
+  OnboardingEvent,
   OnboardingStateFile,
   OnboardingStateName
 } from '../../src/shared/contracts/onboarding'
@@ -166,8 +177,6 @@ function createHarness(options: HarnessOptions = {}) {
   return { service: createOnboardingService(deps), calls, events, writes }
 }
 
-const MANUAL_PI = '@earendil-works/pi-coding-agent'
-
 describe('onboarding.state()（只读视图）', () => {
   it('U48-2：(i) 有 node 有 pi → ready，canAutoInstall=false，且只读不写盘、不发事件', async () => {
     const harness = createHarness({
@@ -207,8 +216,8 @@ describe('onboarding.state()（只读视图）', () => {
   it('手动安装说明由主进程给（包名是同一份 pin，不由 renderer 拼）', async () => {
     const { service } = createHarness({ pi: { state: 'missing' }, node: { path: 'C:\\node.exe' } })
     const view = await service.state()
-    expect(view.manual.piPackage).toBe(MANUAL_PI)
-    expect(view.manual.piCommand).toBe(`npm i -g --ignore-scripts ${MANUAL_PI}`)
+    expect(view.manual.piPackage).toBe(PINNED_PI_PACKAGE)
+    expect(view.manual.piCommand).toBe(`npm i -g --ignore-scripts ${PINNED_PI_PACKAGE}`)
     expect(view.manual.nodeUrl).toContain('nodejs.org')
   })
 
@@ -333,5 +342,361 @@ describe('日志清洗（U48-10）', () => {
       }).success
     ).toBe(true)
     expect(onboardingEventSchema.safeParse({ jobId: 'job-1', phase: 'nope' }).success).toBe(false)
+  })
+})
+
+/* ------------------------------------------------------------------ *
+ * S2 安装链路（U48-3 / U48-5 / U48-6 / U48-8）
+ * ------------------------------------------------------------------ */
+
+/** ESC / 换行都用码点构造：测试源码里不写反斜杠转义，避免被工具链二次转义 */
+const ESC = String.fromCharCode(27)
+const NL = String.fromCharCode(10)
+
+interface FakeChild extends JobChild {
+  stdout(text: string): void
+  exit(code: number | null): void
+  readonly signals: string[]
+}
+
+function createFakeChild(): FakeChild {
+  const out: ((chunk: string) => void)[] = []
+  const exits: ((info: JobExitInfo) => void)[] = []
+  const signals: string[] = []
+  let done = false
+  return {
+    pid: 4321,
+    signals,
+    onStdout: (listener) => {
+      out.push(listener)
+    },
+    onStderr: () => {},
+    onError: () => {},
+    onExit: (listener) => {
+      exits.push(listener)
+    },
+    kill: (signal) => {
+      signals.push(signal)
+    },
+    stdout: (text) => {
+      for (const listener of out) listener(text)
+    },
+    exit: (code) => {
+      if (done) return
+      done = true
+      for (const listener of exits) listener({ code, signal: null })
+    }
+  }
+}
+
+/** 让出若干微任务：start() 在 spawn 之前有几段即时 resolve 的 await */
+async function flush(times = 20): Promise<void> {
+  for (let index = 0; index < times; index += 1) {
+    await Promise.resolve()
+  }
+}
+
+interface InstallHarnessOptions {
+  /** `locatePi()` 的结果序列（用尽后一直重复最后一个） */
+  locate?: PiSelfCheckStatus[]
+  /** node 探测结果；`null` = 没有 node */
+  node?: NodeFact | null
+  /** npm 定位结果；`null` = 找不到 npm */
+  npm?: string | null
+  /** `npm config get prefix` 的结果 */
+  prefix?: string
+  lock?: MaintenanceLock
+  stateFile?: OnboardingStateFile
+}
+
+function createInstallHarness(options: InstallHarnessOptions = {}) {
+  const specs: JobSpec[] = []
+  const children: FakeChild[] = []
+  const killed: number[] = []
+  const events: OnboardingEvent[] = []
+  const writes: OnboardingStateFile[] = []
+  const locateSeq: PiSelfCheckStatus[] = options.locate ?? [{ state: 'missing' }]
+  let locateCalls = 0
+
+  const deps: OnboardingDeps = {
+    platform: 'linux',
+    env: {},
+    locatePi: () => {
+      const status = locateSeq[Math.min(locateCalls, locateSeq.length - 1)] ?? { state: 'missing' }
+      locateCalls += 1
+      return Promise.resolve(status)
+    },
+    probeNode: () =>
+      Promise.resolve(
+        options.node === null
+          ? undefined
+          : (options.node ?? { path: '/usr/local/bin/node', source: 'path' })
+      ),
+    resolveNpm: () =>
+      Promise.resolve(options.npm === null ? undefined : (options.npm ?? '/usr/local/bin/npm')),
+    readNpmPrefix: () => Promise.resolve(options.prefix),
+    readState: () => Promise.resolve(options.stateFile),
+    writeState: (next) => {
+      writes.push(next)
+      return Promise.resolve()
+    },
+    emit: (event) => {
+      events.push(event)
+    },
+    ...(options.lock === undefined ? {} : { lock: options.lock }),
+    // 只替换子进程：argv 构造 / 作业框架 / 状态机全部走真实现
+    spawnImpl: (spec) => {
+      specs.push(spec)
+      const child = createFakeChild()
+      children.push(child)
+      return child
+    },
+    killTree: (pid) => {
+      killed.push(pid)
+    }
+  }
+
+  return { service: createOnboardingService(deps), specs, children, killed, events, writes }
+}
+
+describe('onboarding.start({kind:"pi"})（U48-3 / U48-5 / U48-6 / U48-8）', () => {
+  it('U48-3：(ii) 有 node 无 pi → 只起一个 npm 作业，argv 是数组且带 pin，装完复检为 ready', async () => {
+    const harness = createInstallHarness({
+      locate: [{ state: 'missing' }, { state: 'ok', version: '1.7.0', path: '/usr/local/bin/pi' }]
+    })
+
+    const running = harness.service.start({ kind: 'pi' })
+    await flush()
+
+    expect(harness.specs).toHaveLength(1)
+    const spec = harness.specs[0]
+    if (spec === undefined) throw new Error('应已 spawn')
+    expect(spec.command).toBe('/usr/local/bin/npm')
+    expect(spec.args).toEqual(['i', '-g', '--ignore-scripts', PINNED_PI_PACKAGE])
+    // 数组形态 + 没有 commandLine：零 shell 解析面（真正的回归锁在 pi-install-argv）
+    expect(spec.commandLine).toBeUndefined()
+
+    // 进程输出带 ANSI + token：事件里必须是清洗后的文本
+    harness.children[0]?.stdout(`${ESC}[32madded 1 package${ESC}[0m${NL}token=abcdef123456${NL}`)
+    harness.children[0]?.exit(0)
+
+    const result = await running
+    expect(result.accepted).toBe(true)
+    expect(result.state).toBe('ready')
+    // 装成功才记 installedByUs（一次性事实，不是当前态）
+    expect(harness.writes).toEqual([{ installedByUs: true }])
+
+    const logs = harness.events.flatMap((event) => (event.phase === 'log' ? [event.line] : []))
+    expect(logs).toContain('added 1 package')
+    expect(logs).toContain('[redacted]')
+    expect(JSON.stringify(harness.events)).not.toContain(ESC)
+
+    // 作业结束后不再忙（会话创建的门禁依赖这一点）
+    expect(harness.service.isRunning()).toBe(false)
+  })
+
+  it('U48-5：并发两次 start() → 第二次 busy，spawn 计数仍为 1', async () => {
+    const harness = createInstallHarness()
+    const first = harness.service.start({ kind: 'pi' })
+    const second = await harness.service.start({ kind: 'pi' })
+
+    expect(second.accepted).toBe(false)
+    expect(second.reason).toBe('busy')
+
+    // 让第一个作业真正 spawn（gate 里有几段 await），再确认全流程只有一个作业
+    await flush()
+    expect(harness.specs).toHaveLength(1)
+    harness.children[0]?.exit(1)
+    await first
+    expect(harness.specs).toHaveLength(1)
+  })
+
+  it('共享维护锁被别的作业占着 → busy，且文案说明在等什么', async () => {
+    const lock = createMaintenanceLock()
+    lock.tryAcquire('pi-update', 'other-job')
+    const harness = createInstallHarness({ lock })
+
+    const result = await harness.service.start({ kind: 'pi' })
+
+    expect(result.accepted).toBe(false)
+    expect(result.reason).toBe('busy')
+    expect(result.message).toContain('更新')
+    expect(harness.specs).toEqual([])
+    // 没拿到锁就不能留下「忙」的残留状态
+    expect(harness.service.isRunning()).toBe(false)
+    expect(lock.holder()?.jobId).toBe('other-job')
+  })
+
+  it('U48-6：取消 → 进程收到 SIGTERM、状态回 missingPi、文案含「可能不完整」，且能立刻重跑', async () => {
+    const harness = createInstallHarness()
+    const running = harness.service.start({ kind: 'pi' })
+    await flush()
+
+    harness.service.cancel()
+    expect(harness.children[0]?.signals).toContain('SIGTERM')
+    // 作业框架在取消后仍以 close 事件收尾（真实进程会在这里退出）
+    harness.children[0]?.exit(null)
+
+    const result = await running
+    expect(result.accepted).toBe(true)
+    expect(result.state).toBe('missingPi')
+    expect(result.message).toContain('可能不完整')
+
+    const view = await harness.service.state()
+    expect(view.state).toBe('missingPi')
+    expect(view.canAutoInstall).toBe(true)
+    expect(harness.service.isRunning()).toBe(false)
+
+    // 取消后再点必须能正常重跑（不是「锁没放掉」）
+    const again = harness.service.start({ kind: 'pi' })
+    await flush()
+    expect(harness.specs).toHaveLength(2)
+    harness.children[1]?.exit(1)
+    await again
+  })
+
+  it('U48-8：npm 非零退出 → failed + 手动兜底命令 + 清洗后的日志尾部，且不写盘', async () => {
+    const harness = createInstallHarness()
+    const running = harness.service.start({ kind: 'pi' })
+    await flush()
+
+    harness.children[0]?.stdout(
+      `${ESC}[31mnpm ERR! network timeout${ESC}[0m${NL}token=secret-value${NL}`
+    )
+    harness.children[0]?.exit(1)
+
+    const result = await running
+    expect(result.accepted).toBe(true)
+    expect(result.state).toBe('failed')
+    expect(result.message).toContain('退出码 1')
+    expect(result.manualCommand).toBe(`npm i -g --ignore-scripts ${PINNED_PI_PACKAGE}`)
+    expect(result.logTail).toContain('npm ERR! network timeout')
+    expect(result.logTail).not.toContain('secret-value')
+    expect(result.logTail).not.toContain(ESC)
+    // 失败的安装不得被记成「我们装的」
+    expect(harness.writes).toEqual([])
+
+    const failed = harness.events.filter((event) => event.phase === 'failed')
+    expect(failed).toHaveLength(1)
+    expect(harness.service.isRunning()).toBe(false)
+  })
+
+  it('装完仍找不到 pi → failed（路径/权限问题），不自动重试', async () => {
+    const harness = createInstallHarness({
+      locate: [{ state: 'missing' }],
+      prefix: '/opt/npm-global'
+    })
+    const running = harness.service.start({ kind: 'pi' })
+    await flush()
+    harness.children[0]?.exit(0)
+
+    const result = await running
+    expect(result.state).toBe('failed')
+    expect(result.message).toContain('仍找不到 pi')
+    expect(result.manualCommand).toBeDefined()
+    // 只起了一次安装作业；没有「再装一遍」
+    expect(harness.specs).toHaveLength(1)
+  })
+
+  it('无 node → 拒绝安装（S4 的范围），零 spawn', async () => {
+    const harness = createInstallHarness({ node: null })
+    const result = await harness.service.start({ kind: 'pi' })
+    expect(result.accepted).toBe(false)
+    expect(result.reason).toBe('no-node')
+    expect(result.state).toBe('missingNode')
+    expect(harness.specs).toEqual([])
+  })
+
+  it('npm 找不到 → failed 并给出手动命令，零 spawn', async () => {
+    const harness = createInstallHarness({ npm: null })
+    const result = await harness.service.start({ kind: 'pi' })
+    expect(result.accepted).toBe(true)
+    expect(result.state).toBe('failed')
+    expect(result.message).toContain('找不到 npm')
+    expect(harness.specs).toEqual([])
+  })
+})
+
+describe('onboarding.dismiss()', () => {
+  it('只记 dismissedAt，不影响 state() 的机器事实', async () => {
+    const harness = createInstallHarness({
+      stateFile: { installedByUs: true },
+      locate: [{ state: 'missing' }]
+    })
+
+    const before = await harness.service.state()
+    expect(before.dismissed).toBe(false)
+    expect(before.canAutoInstall).toBe(true)
+
+    await harness.service.dismiss()
+
+    expect(harness.writes).toHaveLength(1)
+    const written = harness.writes[0]
+    if (written === undefined) throw new Error('应写入一次')
+    expect(written.installedByUs).toBe(true)
+    expect(typeof written.dismissedAt).toBe('string')
+    // 落盘里没有任何「当前态」字段
+    expect(Object.keys(written).sort()).toEqual(['dismissedAt', 'installedByUs'])
+  })
+
+  it('没有 writeState 时明确报错（不静默假装成功）', async () => {
+    const service = createOnboardingService({
+      platform: 'linux',
+      env: {},
+      locatePi: () => Promise.resolve({ state: 'missing' }),
+      probeNode: () => Promise.resolve(undefined),
+      readState: () => Promise.resolve(undefined)
+    })
+    await expect(service.dismiss()).rejects.toThrow('未接线')
+  })
+})
+
+describe('before-quit 的维护链判定（I48-5 的判定层）', () => {
+  it('三种作业各自拦住退出，并给出对应文案', () => {
+    const canceled: string[] = []
+    const onboarding = describeActiveMaintenance([
+      { kind: 'onboarding', isRunning: () => true, cancel: () => canceled.push('onboarding') }
+    ])
+    expect(onboarding?.title).toBe('pi 正在安装')
+    onboarding?.cancel()
+    expect(canceled).toEqual(['onboarding'])
+
+    const update = describeActiveMaintenance([
+      { kind: 'pi-update', isRunning: () => true, cancel: () => {} }
+    ])
+    expect(update?.message).toContain('更新')
+
+    const pkg = describeActiveMaintenance([
+      { kind: 'pkg-install', isRunning: () => true, cancel: () => {} }
+    ])
+    expect(pkg?.title).toContain('插件')
+  })
+
+  it('优先级按传入顺序（更新 → 插件 → 引导），全空闲时返回 null', () => {
+    const picked = describeActiveMaintenance([
+      { kind: 'pi-update', isRunning: () => true, cancel: () => {} },
+      { kind: 'pkg-install', isRunning: () => true, cancel: () => {} }
+    ])
+    expect(picked?.kind).toBe('pi-update')
+
+    expect(
+      describeActiveMaintenance([
+        { kind: 'pi-update', isRunning: () => false, cancel: () => {} },
+        { kind: 'onboarding', isRunning: () => false, cancel: () => {} }
+      ])
+    ).toBeNull()
+  })
+
+  it('isRunning() 抛错时不拦退出（与 A34 同口径）', () => {
+    const participants: MaintenanceParticipant[] = [
+      {
+        kind: 'onboarding',
+        isRunning: () => {
+          throw new Error('boom')
+        },
+        cancel: () => {}
+      }
+    ]
+    expect(describeActiveMaintenance(participants)).toBeNull()
   })
 })

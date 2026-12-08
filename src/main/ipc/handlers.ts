@@ -43,7 +43,12 @@ import type {
 import type { PiUpdateApplyInput } from '../../shared/contracts/update'
 
 import type { AgentCatalogView } from '../../shared/contracts/agents'
-import type { OnboardingStateView } from '../../shared/contracts/onboarding'
+import type {
+  OnboardingRunResult,
+  OnboardingStartInput,
+  OnboardingStateView
+} from '../../shared/contracts/onboarding'
+import type { SeedPlanView, SeedReportView } from '../../shared/contracts/seed'
 import { isAgentNameSwitchable } from '../../shared/contracts/agents'
 import { IpcFailure } from '../../shared/contracts/result'
 
@@ -79,6 +84,7 @@ import type { PiPackageCatalog } from '../services/pi-package-catalog'
 import type { PiPackageInstaller } from '../services/pi-package-installer'
 import type { PiUpdateService } from '../services/pi-update'
 import type { OnboardingService } from '../services/onboarding'
+import type { SkillSeeder } from '../services/skill-seeder'
 import type { SessionDelete } from '../services/session-delete'
 import type { SessionHistory } from '../services/session-history'
 import type { SessionIndex } from '../services/session-index'
@@ -162,6 +168,13 @@ export interface RouterDeps {
    * `NOT_IMPLEMENTED`，而 `assertNoMaintenance()` 用可选链表达「没接线 = 不可能在装」。
    */
   onboarding?: OnboardingService
+  /**
+   * A48 S3：内置技能播种服务（`skills:seedPlan` 只读计划）。
+   *
+   * 与 `onboarding` 同为可选：既有测试装配点不必改动；缺失时该通道报 `NOT_IMPLEMENTED`。
+   * 播种本身由 `index.ts` 在启动 / onboarding 装完后调用，**不经过 IPC**（不需要用户点）。
+   */
+  skillSeeder?: SkillSeeder
   /** A25：客户端版本（`app.getVersion()`，由 main 注入；测试可覆盖） */
   appVersion?: () => string
   /** A26：写系统剪贴板（file:// 下 renderer 的 navigator.clipboard 不可用） */
@@ -212,13 +225,20 @@ const DEFAULT_TIMEOUTS: Partial<Record<InvokeChannel, number>> = {
   // A32：下载技能（网络请求，给 20s；服务层自身有 15s 下载超时）
   [IPC_INVOKE_CHANNELS.skillsPreview]: 20_000,
   [IPC_INVOKE_CHANNELS.skillsInstall]: 20_000,
+  // A48 S3：播种计划只读本地 manifest + 目标目录 hash（几个小文件）
+  [IPC_INVOKE_CHANNELS.skillsSeedPlan]: 20_000,
   // A34：检测＝单次 5s × 2 次重试 + 余量；执行＝服务内部已有 10min 总超时，通道预算必须更宽
   [IPC_INVOKE_CHANNELS.piUpdateCheck]: 15_000,
   [IPC_INVOKE_CHANNELS.piUpdateApply]: 660_000,
   [IPC_INVOKE_CHANNELS.piUpdateCancel]: 5_000,
-  // A48：状态是现算的（pi 自检可跑到 30s + node 探测），给该通道留余量；
-  // 安装类通道的预算在 S2 接线时按 `job-runner` 的 10min 总超时给出
+  // A48：状态是现算的（pi 自检可跑到 30s + node 探测），给该通道留余量
   [IPC_INVOKE_CHANNELS.onboardingState]: 45_000,
+  // A48 S2：安装＝服务内 10min 总超时（job-runner）+ 装完一次 pi 自检，通道预算必须更宽
+  [IPC_INVOKE_CHANNELS.onboardingStart]: 660_000,
+  [IPC_INVOKE_CHANNELS.onboardingCancel]: 5_000,
+  [IPC_INVOKE_CHANNELS.onboardingDismiss]: 5_000,
+  // A48 S3：重播内置技能＝读写本地目录（几个小文件），留足余量但不该慢
+  [IPC_INVOKE_CHANNELS.onboardingReseed]: 60_000,
   // A37：清单只读本地 JSON；预览＝一次 registry 请求（服务内 8s）；安装＝服务内 10min 总超时
   [IPC_INVOKE_CHANNELS.pkgList]: 10_000,
   [IPC_INVOKE_CHANNELS.pkgPreview]: 15_000,
@@ -527,9 +547,6 @@ export function createRouter(
      * 服务层每次都现算（pi 自检 + node 探测），不读「上次记下的状态」：
      * 用户可能在我们看不见的时候手动装好了 pi。本层只搬移，不做任何判定。
      *
-     * `onboarding:start` / `onboarding:cancel` / `onboarding:dismiss` 的通道已在白名单里，
-     * 但 S1 没有 handler（调用得到 `NOT_IMPLEMENTED`）：安装是 S2 的事，
-     * 提前实现半个只会让 UI 以为"装上了"。
      */
     [IPC_INVOKE_CHANNELS.onboardingState]: (): Promise<OnboardingStateView> => {
       const onboarding = deps.onboarding
@@ -537,6 +554,72 @@ export function createRouter(
         throw new IpcFailure('NOT_IMPLEMENTED', '引导服务未注入')
       }
       return onboarding.state()
+    },
+
+    /**
+     * A48 S2：一键安装 pi（有 node、没 pi）。
+     *
+     * 三种「没起跑」的映射（错误码属于本层，服务层只给可判信号）：
+     * - `busy` → `MAINTENANCE_BUSY`（与 A34 的 `PI_UPDATE_BUSY` 同义：这条链一次只跑一个）；
+     * - `no-node` / `node-unsupported` → `NOT_IMPLEMENTED`（无 node 是 S4 的范围，
+     *   对 UI 来说就是「本版本没这个能力」，不能报成安装失败）；
+     * - 其余 → `INTERNAL`（例如 `pi-unhealthy`：磁盘上已有一份装坏的 pi，需要人看一眼）。
+     *
+     * 失败但**确实跑过**的作业（npm 退出码非零 / 装完复检不过）不在这里抛错：
+     * 那是一个正常的作业结果，UI 要能拿到 `message` + `manualCommand` + `logTail`。
+     */
+    [IPC_INVOKE_CHANNELS.onboardingStart]: async (raw): Promise<OnboardingRunResult> => {
+      const onboarding = deps.onboarding
+      if (onboarding === undefined) {
+        throw new IpcFailure('NOT_IMPLEMENTED', '引导服务未注入')
+      }
+      const input = raw as OnboardingStartInput
+      const outcome = await onboarding.start(input)
+      if (outcome.accepted) return outcome
+      if (outcome.reason === 'busy') throw new IpcFailure('MAINTENANCE_BUSY', outcome.message)
+      if (outcome.reason === 'no-node' || outcome.reason === 'node-unsupported') {
+        throw new IpcFailure('NOT_IMPLEMENTED', outcome.message)
+      }
+      throw new IpcFailure('INTERNAL', outcome.message)
+    },
+
+    /** A48 S2：取消安装（幂等：没有作业也返回 ok）。 */
+    [IPC_INVOKE_CHANNELS.onboardingCancel]: () => {
+      const onboarding = deps.onboarding
+      if (onboarding === undefined) {
+        throw new IpcFailure('NOT_IMPLEMENTED', '引导服务未注入')
+      }
+      onboarding.cancel()
+      return Promise.resolve({ ok: true } as const)
+    },
+
+    /** A48 S2：「以后再说」（只记 `dismissedAt`，不改任何机器事实）。 */
+    [IPC_INVOKE_CHANNELS.onboardingDismiss]: async () => {
+      const onboarding = deps.onboarding
+      if (onboarding === undefined) {
+        throw new IpcFailure('NOT_IMPLEMENTED', '引导服务未注入')
+      }
+      await onboarding.dismiss()
+      return { ok: true } as const
+    },
+
+    /**
+     * A48 S3：恢复内置技能（设置页「恢复内置技能」）。
+     *
+     * 走 `onboarding.reseed()` → `restoreSkills()` → `skillSeeder.restoreAll()`
+     * （= `run({ force: true })`）：清掉内置技能的 tombstone 再按判定矩阵重播。
+     * 仍然是「恢复」而不是「覆盖」：用户改过 / 自建的同名目录照旧跳过。
+     *
+     * 返回 `SeedReportView`：**失败是正常返回值**（`ok:false`），不是 IPC 错误码 ——
+     * 播种失败不阻断使用，UI 只需要展示一条可关闭的提示（A48-8）。维护锁被占时
+     * 返回 `status:'busy'`（同样不是错误码），UI 必须与「成功但无变化」区分显示。
+     */
+    [IPC_INVOKE_CHANNELS.onboardingReseed]: async (): Promise<SeedReportView> => {
+      const onboarding = deps.onboarding
+      if (onboarding === undefined) {
+        throw new IpcFailure('NOT_IMPLEMENTED', '引导服务未注入')
+      }
+      return onboarding.reseed()
     },
 
     [IPC_INVOKE_CHANNELS.sessionList]: (raw) => {
@@ -870,6 +953,20 @@ export function createRouter(
         // 测试用：e2e 通过本地 http 服务器验证安装链路（生产恒为 false）
         allowLocalhost: process.env['PI_DESKTOP_ALLOW_LOCAL_SKILL_FETCH'] === '1'
       })
+    },
+
+    /**
+     * A48 S3：内置技能播种计划（只读）。
+     *
+     * 注意这里**只计划不执行**：设置页用它显示「已装 N / 跳过 M」；真正落盘只有三个入口
+     * （启动、onboarding 装完、用户点「恢复内置技能」）。
+     */
+    [IPC_INVOKE_CHANNELS.skillsSeedPlan]: async (): Promise<SeedPlanView> => {
+      const seeder = deps.skillSeeder
+      if (seeder === undefined) {
+        throw new IpcFailure('NOT_IMPLEMENTED', '内置技能播种服务未注入')
+      }
+      return seeder.plan()
     },
 
     /** A32：安装到全局或项目级技能目录。 */

@@ -590,9 +590,9 @@ function EmptyState(props: {
         {props.piReady ? null : (
           <li className="onboarding__step onboarding__step--panel">
             {/*
-              A48 S1：只读引导面板（状态 + 手动安装说明）。
-              这里**没有安装按钮** —— 主进程本期没有任何安装能力；
-              等 S2 接上 `onboarding:start` 之后，按钮才出现在这个位置。
+              A48：引导面板（状态 + 一键安装 pi + 日志抽屉 + 手动兜底命令）。
+              安装能力随 S2 落地：`missingPi` 时面板给「一键安装 pi」，
+              `missingNode` 时只给手动引导（私有 Node 属 S4）。
             */}
             <OnboardingPanel />
           </li>
