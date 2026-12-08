@@ -24,6 +24,11 @@ describe('IPC 通道白名单（§5.4）', () => {
         'pi:updateCheck',
         'pi:updateApply',
         'pi:updateCancel',
+        // A48 补充：首次使用引导（S1 只有只读 state 接通；start/cancel/dismiss 排在 S2）
+        'onboarding:state',
+        'onboarding:start',
+        'onboarding:cancel',
+        'onboarding:dismiss',
         'session:list',
         // M3 补充：§5.4 缺「选中历史会话只回放 JSONL」的通道（§6.1 第 4 步）
         'session:history',
@@ -106,7 +111,9 @@ describe('IPC 通道白名单（§5.4）', () => {
         'evt:status',
         'evt:diagnostic',
         'evt:piUpdate',
-        'evt:pkgInstall'
+        'evt:pkgInstall',
+        // A48：引导安装过程事件（与 A34/A37 同构；S1 无作业，暂不推送）
+        'evt:onboarding'
       ].sort()
     )
   })

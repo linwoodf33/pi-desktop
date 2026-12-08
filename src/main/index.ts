@@ -25,6 +25,12 @@ import {
 } from './services/pi-update'
 import { createPiPackageCatalog } from './services/pi-package-catalog'
 import { createPiPackageInstaller } from './services/pi-package-installer'
+import { createMaintenanceLock } from './services/maintenance-lock'
+import {
+  createFileOnboardingState,
+  createNodeProbe,
+  createOnboardingService
+} from './services/onboarding'
 import { readSessionAgent } from './services/session-agent'
 import { createSessionDelete } from './services/session-delete'
 import { createSessionHistory } from './services/session-history'
@@ -63,6 +69,14 @@ function bootstrappedWindow(): void {
 
   const sessionIndex = createSessionIndex({ sessionDir: () => config().sessionDir })
   const piLocator = createPiLocator()
+  /**
+   * A48：维护作业锁（唯一互斥真源）。
+   *
+   * `pi update` / `pi install` / 首次引导安装三者改的是同一批文件（pi 本体 + 受管包目录 +
+   * node 运行时），所以必须共用**同一个实例**：任何一方在跑，另外两方立刻 busy。
+   * 锁在进程内即可 —— 主进程已有 `requestSingleInstanceLock`（本文件末尾）。
+   */
+  const maintenanceLock = createMaintenanceLock()
 
   // 审计：产物打开（M6）与会话删除（A39）共用同一实例，便于按时间线对照「谁动过这条会话」
   const audit = createAuditLog()
@@ -236,7 +250,9 @@ function bootstrappedWindow(): void {
       }
     },
     readCache: () => updateCache.read(),
-    writeCache: (result) => updateCache.write(result)
+    writeCache: (result) => updateCache.write(result),
+    // A48：与插件安装 / 引导安装共用一把锁
+    lock: maintenanceLock
   })
   activePiUpdate = piUpdate
 
@@ -259,7 +275,34 @@ function bootstrappedWindow(): void {
         if (!win.isDestroyed()) win.webContents.send(IPC_EVENT_CHANNELS.pkgInstall, event)
       }
     },
-    isUpdating: () => piUpdate.isRunning()
+    // A48：A37 原本问 `piUpdate.isRunning()`，现在统一问共享维护锁（同一语义，一处真源）
+    lock: maintenanceLock
+  })
+
+  /**
+   * A48 S1：引导服务（**只读**）。
+   *
+   * 这里装配的每一个依赖都是「只读事实」：pi 自检复用 `piLocator.locate()`（与设置页同源），
+   * node 探测只查文件、不 spawn。`writeState` / `emit` / `lock` 先接好，
+   * S2 加上 `start()` 时不需要改这处装配，也保证它一出生就受同一把维护锁约束。
+   */
+  const onboardingStateFile = createFileOnboardingState(
+    join(app.getPath('userData'), 'onboarding.json')
+  )
+  const onboarding = createOnboardingService({
+    platform: process.platform,
+    env: process.env,
+    locatePi: () => piLocator.locate(config().piCommand),
+    probeNode: createNodeProbe({ platform: process.platform, env: process.env }),
+    readState: () => onboardingStateFile.read(),
+    writeState: (next) => onboardingStateFile.write(next),
+    emit: (event) => {
+      // 与 A34/A37 同一模式：走独立事件通道推给所有窗口
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) win.webContents.send(IPC_EVENT_CHANNELS.onboarding, event)
+      }
+    },
+    lock: maintenanceLock
   })
 
   const router = createRouter(
@@ -283,6 +326,8 @@ function bootstrappedWindow(): void {
       },
       // A34：检测/执行/取消更新（执行期间 gate 住 session:create / session:resume）
       piUpdate,
+      // A48：引导只读状态（`onboarding:state`；安装通道留到 S2）
+      onboarding,
       // A37：插件清单 + 安装/预览/取消（安装与更新互斥）
       pkgCatalog,
       pkgInstaller,

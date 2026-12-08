@@ -60,7 +60,13 @@ export const ERROR_CODES = [
   /** 该 pi 安装不支持自更新（A34：需用户手动执行返回的 manualCommand） */
   'PI_UPDATE_UNAVAILABLE',
   /** 已有插件安装任务在跑（A37 单飞锁：不排队，直接拒绝） */
-  'PKG_INSTALL_BUSY'
+  'PKG_INSTALL_BUSY',
+  /**
+   * 已有别的维护作业在跑（A48 维护锁：`pi update` / `pi install` / 引导安装两两互斥）。
+   * 与 `PI_UPDATE_BUSY` / `PKG_INSTALL_BUSY` 的区别：那两个说「本通道自己的作业在跑」，
+   * 这个说「另一个通道的作业在跑」，UI 的提示文案不同。
+   */
+  'MAINTENANCE_BUSY'
 ] as const
 
 export type ErrorCode = (typeof ERROR_CODES)[number]

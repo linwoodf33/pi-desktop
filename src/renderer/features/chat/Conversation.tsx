@@ -8,6 +8,7 @@ import {
   type ModelInfo,
   type SessionStats
 } from '../../../shared/contracts/types'
+import { OnboardingPanel } from '../onboarding/OnboardingPanel'
 import { formatCost, formatTokens } from '../../lib/format'
 import type { ChatState } from '../../lib/reducer'
 import { installRevealHandler, type RevealTarget } from '../../lib/reveal-bridge'
@@ -586,6 +587,16 @@ function EmptyState(props: {
             </button>
           )}
         </li>
+        {props.piReady ? null : (
+          <li className="onboarding__step onboarding__step--panel">
+            {/*
+              A48 S1：只读引导面板（状态 + 手动安装说明）。
+              这里**没有安装按钮** —— 主进程本期没有任何安装能力；
+              等 S2 接上 `onboarding:start` 之后，按钮才出现在这个位置。
+            */}
+            <OnboardingPanel />
+          </li>
+        )}
         <li className="onboarding__step">
           <span>2. 新建任务并选择工作目录</span>
           <button

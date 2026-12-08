@@ -41,6 +41,14 @@ const api: PiApi = {
     updateApply: (input) => invoke(IPC_INVOKE_CHANNELS.piUpdateApply, input),
     updateCancel: () => invoke(IPC_INVOKE_CHANNELS.piUpdateCancel, {})
   },
+  // A48：引导（只读状态；start/cancel/dismiss 的 handler 排在 S2，调用会得到
+  // NOT_IMPLEMENTED —— 静默假装成功会让 UI 以为装上了）
+  onboarding: {
+    state: () => invoke(IPC_INVOKE_CHANNELS.onboardingState, {}),
+    start: (input) => invoke(IPC_INVOKE_CHANNELS.onboardingStart, input),
+    cancel: () => invoke(IPC_INVOKE_CHANNELS.onboardingCancel, {}),
+    dismiss: () => invoke(IPC_INVOKE_CHANNELS.onboardingDismiss, {})
+  },
   session: {
     list: (input) => invoke(IPC_INVOKE_CHANNELS.sessionList, input ?? {}),
     history: (input) => invoke(IPC_INVOKE_CHANNELS.sessionHistory, input),
@@ -120,7 +128,8 @@ const api: PiApi = {
     onStatus: (cb) => on(IPC_EVENT_CHANNELS.status, cb),
     onDiagnostic: (cb) => on(IPC_EVENT_CHANNELS.diagnostic, cb),
     onPiUpdate: (cb) => on(IPC_EVENT_CHANNELS.piUpdate, cb),
-    onPkgInstall: (cb) => on(IPC_EVENT_CHANNELS.pkgInstall, cb)
+    onPkgInstall: (cb) => on(IPC_EVENT_CHANNELS.pkgInstall, cb),
+    onOnboarding: (cb) => on(IPC_EVENT_CHANNELS.onboarding, cb)
   }
 }
 

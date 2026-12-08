@@ -43,6 +43,7 @@ import type {
 import type { PiUpdateApplyInput } from '../../shared/contracts/update'
 
 import type { AgentCatalogView } from '../../shared/contracts/agents'
+import type { OnboardingStateView } from '../../shared/contracts/onboarding'
 import { isAgentNameSwitchable } from '../../shared/contracts/agents'
 import { IpcFailure } from '../../shared/contracts/result'
 
@@ -77,6 +78,7 @@ import type { PiLocator } from '../services/pi-locator'
 import type { PiPackageCatalog } from '../services/pi-package-catalog'
 import type { PiPackageInstaller } from '../services/pi-package-installer'
 import type { PiUpdateService } from '../services/pi-update'
+import type { OnboardingService } from '../services/onboarding'
 import type { SessionDelete } from '../services/session-delete'
 import type { SessionHistory } from '../services/session-history'
 import type { SessionIndex } from '../services/session-index'
@@ -153,6 +155,13 @@ export interface RouterDeps {
    * 缺失时三个更新通道统一报 `NOT_IMPLEMENTED`，不会被静默当成成功。
    */
   piUpdate?: PiUpdateService
+  /**
+   * A48：首次使用引导（`onboarding:state` 只读视图）。
+   *
+   * 可选与 `piUpdate` 同一理由：既有测试装配点不必改动；缺失时该通道报
+   * `NOT_IMPLEMENTED`，而 `assertNoMaintenance()` 用可选链表达「没接线 = 不可能在装」。
+   */
+  onboarding?: OnboardingService
   /** A25：客户端版本（`app.getVersion()`，由 main 注入；测试可覆盖） */
   appVersion?: () => string
   /** A26：写系统剪贴板（file:// 下 renderer 的 navigator.clipboard 不可用） */
@@ -207,6 +216,9 @@ const DEFAULT_TIMEOUTS: Partial<Record<InvokeChannel, number>> = {
   [IPC_INVOKE_CHANNELS.piUpdateCheck]: 15_000,
   [IPC_INVOKE_CHANNELS.piUpdateApply]: 660_000,
   [IPC_INVOKE_CHANNELS.piUpdateCancel]: 5_000,
+  // A48：状态是现算的（pi 自检可跑到 30s + node 探测），给该通道留余量；
+  // 安装类通道的预算在 S2 接线时按 `job-runner` 的 10min 总超时给出
+  [IPC_INVOKE_CHANNELS.onboardingState]: 45_000,
   // A37：清单只读本地 JSON；预览＝一次 registry 请求（服务内 8s）；安装＝服务内 10min 总超时
   [IPC_INVOKE_CHANNELS.pkgList]: 10_000,
   [IPC_INVOKE_CHANNELS.pkgPreview]: 15_000,
@@ -373,15 +385,26 @@ export function createRouter(
   }
 
   /**
-   * A34：更新期间禁止新建 / 恢复会话。
+   * A34 / A48：维护作业期间禁止新建 / 恢复会话。
    *
    * 依据是「更新会替换磁盘上的 pi 二进制/入口脚本，而活跃会话正持有那个子进程」——
-   * 此时新建会话要么拿到半装的版本，要么让替换失败。检查是同步的、无 I/O，所以放在
-   * handler 最前面（在 agent 目录扫描之前）。
+   * 此时新建会话要么拿到半装的版本，要么让替换失败。A48 把这条 gate 从「只看更新」
+   * 升级成「看整条维护链」：`pi update` / `pi install` / 引导安装三者都会改动同一批文件，
+   * 所以它们对会话创建是同一类阻塞。
+   *
+   * `except` 给「本通道自己的作业」留出口：`pkg:install` 不该因为自己的单飞锁而报
+   * `MAINTENANCE_BUSY`（那是 `PKG_INSTALL_BUSY` 的语义，A37 已定）。检查是同步的、
+   * 无 I/O，所以放在 handler 最前面（在 agent 目录扫描之前）。
    */
-  function assertNotUpdating(): void {
-    if (deps.piUpdate?.isRunning() === true) {
+  function assertNoMaintenance(except?: 'pi-update' | 'pkg-install' | 'onboarding'): void {
+    if (except !== 'pi-update' && deps.piUpdate?.isRunning() === true) {
       throw new IpcFailure('PI_UPDATE_BUSY', '正在更新 pi，请等更新结束后再新建/恢复会话')
+    }
+    if (except !== 'pkg-install' && deps.pkgInstaller?.isRunning() === true) {
+      throw new IpcFailure('MAINTENANCE_BUSY', '正在安装插件，请等安装结束后再新建/恢复会话')
+    }
+    if (except !== 'onboarding' && deps.onboarding?.isRunning() === true) {
+      throw new IpcFailure('MAINTENANCE_BUSY', '正在安装 pi，请等安装结束后再新建/恢复会话')
     }
   }
 
@@ -496,6 +519,24 @@ export function createRouter(
     [IPC_INVOKE_CHANNELS.piUpdateCancel]: () => {
       requirePiUpdate().cancel()
       return Promise.resolve({ ok: true } as const)
+    },
+
+    /**
+     * A48：引导状态（**只读**）。
+     *
+     * 服务层每次都现算（pi 自检 + node 探测），不读「上次记下的状态」：
+     * 用户可能在我们看不见的时候手动装好了 pi。本层只搬移，不做任何判定。
+     *
+     * `onboarding:start` / `onboarding:cancel` / `onboarding:dismiss` 的通道已在白名单里，
+     * 但 S1 没有 handler（调用得到 `NOT_IMPLEMENTED`）：安装是 S2 的事，
+     * 提前实现半个只会让 UI 以为"装上了"。
+     */
+    [IPC_INVOKE_CHANNELS.onboardingState]: (): Promise<OnboardingStateView> => {
+      const onboarding = deps.onboarding
+      if (onboarding === undefined) {
+        throw new IpcFailure('NOT_IMPLEMENTED', '引导服务未注入')
+      }
+      return onboarding.state()
     },
 
     [IPC_INVOKE_CHANNELS.sessionList]: (raw) => {
@@ -634,7 +675,7 @@ export function createRouter(
       const input = raw as SessionCreateInput
       return (async () => {
         // A34：gate 放在最前面 —— 更新期间连 agent 目录扫描都不该做
-        assertNotUpdating()
+        assertNoMaintenance()
         // agent 名字必须自己校验：pi 对未知 agent 是**静默忽略**（照常启动、回落默认模型），
         // 不校验就会出现「界面选了 architect，实际还是默认身份」的假象。
         if (input.agent !== undefined) {
@@ -658,7 +699,7 @@ export function createRouter(
     },
 
     [IPC_INVOKE_CHANNELS.sessionResume]: (raw) => {
-      assertNotUpdating()
+      assertNoMaintenance()
       return service.resume({ sessionFile: (raw as SessionResumeInput).sessionFile })
     },
 
@@ -907,8 +948,9 @@ export function createRouter(
      */
     [IPC_INVOKE_CHANNELS.pkgInstall]: async (raw) => {
       const installer = requirePkgInstaller()
-      // 复用 A34 的 gate：更新期间不许装插件（服务内部还会再判一次，防止绕过本层）
-      assertNotUpdating()
+      // 复用 A34 的 gate：其它维护作业期间不许装插件（服务内部还会再判一次，防止绕过本层）。
+      // 排除自己：并发的第二次 `pkg:install` 必须落到 PKG_INSTALL_BUSY，而不是 MAINTENANCE_BUSY
+      assertNoMaintenance('pkg-install')
       const outcome = await installer.install((raw as { source: string }).source)
       if (outcome.accepted) return outcome.result
 

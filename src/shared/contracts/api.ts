@@ -39,6 +39,7 @@ import type {
   PiUpdateCheckResult,
   PiUpdateEvent
 } from './update'
+import type { OnboardingEvent, OnboardingStartInput, OnboardingStateView } from './onboarding'
 import type { Result } from './result'
 import type {
   AgentState,
@@ -109,6 +110,20 @@ export interface PiInvokeApi {
     updateApply(input: PiUpdateApplyInput): Promise<Result<PiUpdateApplyResult>>
     /** A34：取消进行中的更新任务（入参为空：任务唯一，由主进程 job gate 保证） */
     updateCancel(): Promise<Result<{ ok: true }>>
+  }
+  /**
+   * A48：首次使用引导（只读部分）。
+   *
+   * `state()` 是**现算**的机器事实（pi 三态自检 + node 探测），不写盘、不 spawn
+   * 任何安装程序；面板据此只显示状态与「手动安装说明」。
+   * `start` / `cancel` / `dismiss` 的通道已白名单化，但 S1 没有对应 handler
+   * （调用得到 `NOT_IMPLEMENTED`）—— 安装是 S2，绝不提前实现半个。
+   */
+  onboarding: {
+    state(): Promise<Result<OnboardingStateView>>
+    start(input: OnboardingStartInput): Promise<Result<{ ok: true }>>
+    cancel(): Promise<Result<{ ok: true }>>
+    dismiss(): Promise<Result<{ ok: true }>>
   }
   session: {
     list(input?: { cwd?: string; cursor?: string }): Promise<Result<SessionListOutput>>
@@ -370,6 +385,8 @@ export interface PiEventsApi {
   onPiUpdate(cb: (event: PiUpdateEvent) => void): Unsubscribe
   /** A37：插件安装过程事件（与 A34 同构的五个阶段） */
   onPkgInstall(cb: (event: PkgInstallEvent) => void): Unsubscribe
+  /** A48：引导安装过程事件（与 A34/A37 同构；S1 无作业，故不会有事件） */
+  onOnboarding(cb: (event: OnboardingEvent) => void): Unsubscribe
 }
 
 export type PiApi = PiInvokeApi & { events: PiEventsApi }

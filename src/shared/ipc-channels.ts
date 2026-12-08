@@ -18,6 +18,17 @@ export const IPC_INVOKE_CHANNELS = {
   piUpdateApply: 'pi:updateApply',
   /** A34：取消进行中的更新任务 */
   piUpdateCancel: 'pi:updateCancel',
+  /**
+   * A48：首次使用引导的**只读**状态（现算 pi 自检 + node 探测）。
+   * 不安装任何东西：不下载、不跑 npm、不装 node、不播种技能。
+   */
+  onboardingState: 'onboarding:state',
+  /** A48：一键安装（S2 才接线；本期只白名单化通道，调用得到 NOT_IMPLEMENTED） */
+  onboardingStart: 'onboarding:start',
+  /** A48：取消进行中的引导安装（S2 才接线） */
+  onboardingCancel: 'onboarding:cancel',
+  /** A48：「以后再说」：只记 dismissedAt，不改机器 */
+  onboardingDismiss: 'onboarding:dismiss',
   sessionList: 'session:list',
   /** M3 补充：只读回放会话 JSONL（§5.4 注；不启动子进程，§6.1 第 4 步） */
   sessionHistory: 'session:history',
@@ -111,7 +122,9 @@ export const IPC_EVENT_CHANNELS = {
   /** A34：更新过程逐行输出/状态迁移 */
   piUpdate: 'evt:piUpdate',
   /** A37：插件安装过程逐行输出/状态迁移 */
-  pkgInstall: 'evt:pkgInstall'
+  pkgInstall: 'evt:pkgInstall',
+  /** A48：引导安装过程事件（与 A34/A37 同构；S1 无作业，故暂不推送） */
+  onboarding: 'evt:onboarding'
 } as const
 
 export type EventChannel = (typeof IPC_EVENT_CHANNELS)[keyof typeof IPC_EVENT_CHANNELS]

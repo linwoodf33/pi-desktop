@@ -22,6 +22,7 @@ import { permissionPolicySchema, sessionToolModeSchema } from './types'
 import { CHAT_FONT_SIZE_IDS } from './chat-font'
 import { APPROVAL_ALERT_MODES } from './approval-alert'
 import { THEME_IDS } from './theme'
+import { onboardingStartInputSchema } from './onboarding'
 import { piUpdateApplyInputSchema } from './update'
 
 /**
@@ -379,6 +380,15 @@ export const invokeInputSchemas = {
   [IPC_INVOKE_CHANNELS.piUpdateCheck]: emptyInputSchema,
   [IPC_INVOKE_CHANNELS.piUpdateApply]: piUpdateApplyInputSchema,
   [IPC_INVOKE_CHANNELS.piUpdateCancel]: emptyInputSchema,
+  /**
+   * A48：引导（onboarding）。
+   * `state` / `dismiss` / `cancel` 都没有入参（状态从机器事实现算，作业唯一）；
+   * `start` 的形态先定下来，S2 接线时不改契约。
+   */
+  [IPC_INVOKE_CHANNELS.onboardingState]: emptyInputSchema,
+  [IPC_INVOKE_CHANNELS.onboardingStart]: onboardingStartInputSchema,
+  [IPC_INVOKE_CHANNELS.onboardingCancel]: emptyInputSchema,
+  [IPC_INVOKE_CHANNELS.onboardingDismiss]: emptyInputSchema,
   [IPC_INVOKE_CHANNELS.sessionList]: sessionListInputSchema,
   [IPC_INVOKE_CHANNELS.sessionHistory]: sessionHistoryInputSchema,
   [IPC_INVOKE_CHANNELS.sessionCreate]: sessionCreateInputSchema,

@@ -389,6 +389,72 @@ kbd {
   border-color: color-mix(in srgb, var(--ok) 35%, transparent);
 }
 
+/* 内嵌面板（不是一行「步骤」，而是整块只读说明）：去掉步骤行的框与横向布局 */
+.onboarding__step--panel {
+  display: block;
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+
+/* A48：只读引导面板（状态 + 手动安装说明）。没有安装按钮，见 OnboardingPanel 头注释 */
+.onboarding-panel {
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-panel);
+}
+
+.onboarding-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.onboarding-panel__title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.onboarding-panel__state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.onboarding-panel__error {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--danger-text);
+  word-break: break-word;
+}
+
+/* 可复制的一行命令 / 下载页：等宽 + 不换行折行由 word-break 负责 */
+.onboarding-panel__cmd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+}
+
+.onboarding-panel__cmd code {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-dim);
+  word-break: break-all;
+}
+
 /* ---------------------------------------------------------------- 任务列表 */
 
 .task-list {
